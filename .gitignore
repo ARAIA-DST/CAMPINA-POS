@@ -1,0 +1,9 @@
+# Never commit credentials, operational exports, or evidence
+.env
+.env.*
+*.key
+*.pem
+secrets/
+private-data/
+exports/
+evidence/
