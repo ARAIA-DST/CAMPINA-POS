@@ -1,64 +1,71 @@
-/* Campina POS service worker — static app shell only; never cache API or user records. */
-const CACHE_NAME = "campina-pos-shell-v5";
-const SCOPE_URL = self.registration.scope;
-const APP_SHELL = [
+/* Network-first app shell. Operational API responses and photos bypass this cache. */
+const CACHE_PREFIX = "campina-pos-shell-";
+const SCOPE = self.registration.scope;
+const CACHE_NAME = `${CACHE_PREFIX}v6:${SCOPE}`;
+const SHELL = new Set([
   "./", "./index.html", "./404.html", "./styles.css", "./app.js", "./config.js",
-  "./manifest.webmanifest", "./assets/icons/icon-192.png", "./assets/icons/icon-512.png",
+  "./manifest.webmanifest", "./assets/fonts/plus-jakarta-sans-latin.woff2",
+  "./assets/icons/icon-192.png", "./assets/icons/icon-512.png",
   "./assets/brand/campina-logo.png", "./assets/og/campina-pos-og.jpg"
-].map(path => new URL(path, SCOPE_URL).href);
-const APP_SHELL_SET = new Set(APP_SHELL);
-const INDEX_URL = new URL("./index.html", SCOPE_URL).href;
-const CONFIG_URL = new URL("./config.js", SCOPE_URL).href;
+].map(path => new URL(path, SCOPE).href));
+const INDEX = new URL("./index.html", SCOPE).href;
+const NOT_FOUND = new URL("./404.html", SCOPE).href;
+const CONFIG = new URL("./config.js", SCOPE).href;
 
 self.addEventListener("install", event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL.map(url => new Request(url, { cache:"reload" })))));
-  self.skipWaiting();
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.addAll(Array.from(SHELL, url => new Request(url, { cache:"reload" })));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(
-    keys.filter(key => key.startsWith("campina-pos-shell-") && key !== CACHE_NAME).map(key => caches.delete(key))
-  )));
-  self.clients.claim();
+  event.waitUntil((async () => {
+    const names = await caches.keys();
+    const obsolete = names.filter(name =>
+      name !== CACHE_NAME && (name.startsWith(CACHE_PREFIX) && name.endsWith(`:${SCOPE}`) ||
+        /^campina-pos-shell-v[1-5]$/.test(name))
+    );
+    await Promise.all(obsolete.map(name => caches.delete(name)));
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener("fetch", event => {
   const request = event.request;
-  if (request.method !== "GET") return;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return; // Apps Script API and Google redirects are never cached.
-
-  // The API URL can change between deployments. Always try the network for config.js first.
-  if (url.href === CONFIG_URL) {
-    event.respondWith((async () => {
-      const cache = await caches.open(CACHE_NAME);
-      try {
-        const fresh = await fetch(request, { cache: "no-store" });
-        if (fresh.ok && fresh.type === "basic") await cache.put(request, fresh.clone());
-        return fresh;
-      } catch (error) {
-        return (await cache.match(request)) || new Response("Configuration unavailable", { status: 503 });
-      }
-    })());
-    return;
-  }
-
-  if (request.mode === "navigate") {
+  if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (SHELL.has(url.href)) {
+    event.respondWith(networkFirst(request));
+  } else if (request.mode === "navigate" && url.href.startsWith(SCOPE)) {
     event.respondWith(fetch(request).catch(async () => {
-      const cached = await caches.match(INDEX_URL);
-      return cached || new Response("Offline", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } });
-    }));
-    return;
-  }
-
-  if (!APP_SHELL_SET.has(url.href)) return; // No runtime caching of arbitrary paths or user-specific resources.
-  event.respondWith(caches.match(request).then(async cached => {
-    if (cached) return cached;
-    const response = await fetch(request);
-    if (response.ok && response.type === "basic") {
       const cache = await caches.open(CACHE_NAME);
-      await cache.put(request, response.clone());
+      // A query string on a known shell page should still open the app offline.
+      url.search = "";
+      return (await cache.match(url.href)) || (await cache.match(NOT_FOUND)) || offlineResponse();
+    }));
+  }
+});
+
+async function networkFirst(request) {
+  const cache = await caches.open(CACHE_NAME);
+  try {
+    const response = await fetch(request, { cache:request.url === CONFIG ? "no-store" : "no-cache" });
+    if (!response.ok) return (response.status >= 500 && await cache.match(request)) || response;
+    if (response.type === "basic") {
+      try { await cache.put(request, response.clone()); } catch (error) { console.warn("App shell cache update failed", error); }
     }
     return response;
-  }));
-});
+  } catch (error) {
+    return (await cache.match(request)) ||
+      (request.mode === "navigate" && await cache.match(INDEX)) || offlineResponse();
+  }
+}
+
+function offlineResponse() {
+  return new Response("Koneksi offline. App shell belum tersedia.", {
+    status:503,
+    headers:{ "Content-Type":"text/plain; charset=utf-8" }
+  });
+}

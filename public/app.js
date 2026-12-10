@@ -10,6 +10,33 @@
   const initials = value => esc(String(value || "U").split(/\s+/).slice(0,2).map(x => x[0] || "").join("").toUpperCase());
   const todayLabel = () => new Intl.DateTimeFormat("id-ID", { weekday:"long", day:"numeric", month:"long", year:"numeric" }).format(new Date());
   const ROLE_LABEL = { SPG:"Sales Promoter", TL:"Team Leader", ADMIN:"Admin", SUPERADMIN:"Super Admin", CLIENT:"Client" };
+  // Inline Lucide line art. The icon license is bundled in assets/icons.
+  const ICONS = {
+    home:'<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 21v-7h6v7"/>',
+    receipt:'<path d="M4 3v18l4-2 4 2 4-2 4 2V3l-4 2-4-2-4 2z"/><path d="M8 10h8m-8 4h6"/>',
+    package:'<path d="m3 7 9-4 9 4v10l-9 4-9-4V7Zm0 0 9 4 9-4m-9 4v10M7.5 5l9 4"/>',
+    clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    user:'<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/>',
+    users:'<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.9M16 3.2a4 4 0 0 1 0 7.6"/><circle cx="9" cy="7" r="4"/>',
+    check:'<path d="m5 12 4 4L19 6"/>',
+    plus:'<path d="M12 5v14M5 12h14"/>',
+    x:'<path d="m6 6 12 12M18 6 6 18"/>',
+    arrow:'<path d="M5 12h14m-7-7 7 7-7 7"/>',
+    external:'<path d="M7 17 17 7M7 7h10v10"/>',
+    pin:'<path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/>',
+    camera:'<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/>',
+    wallet:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M21 10h-5a2 2 0 0 0 0 4h5m-5-2h.01"/>',
+    store:'<path d="m3 9 2-5h14l2 5M3 9h18v3a2 2 0 0 1-4 0 2 2 0 0 1-4 0 2 2 0 0 1-4 0 2 2 0 0 1-4 0 2 2 0 0 1-2-2V9Zm2 5v6h14v-6m-9 6v-4h4v4"/>',
+    logout:'<path d="M10 17l5-5-5-5m5 5H3m9-9h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/>',
+    refresh:'<path d="M20 8a8 8 0 0 0-14-2L3 9m0-5v5h5m-4 7a8 8 0 0 0 14 2l3-3m0 5v-5h-5"/>',
+    shield:'<path d="M12 22c5-2.5 8-5.5 8-10V5l-8-3-8 3v7c0 4.5 3 7.5 8 10Z"/><path d="m9 12 2 2 4-4"/>',
+    download:'<path d="M12 3v12m-4-4 4 4 4-4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
+    inbox:'<path d="m22 12-3-7H5l-3 7v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2z"/><path d="M2 12h6l2 3h4l2-3h6"/>',
+    calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>',
+    activity:'<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+  };
+  const glyph = name => `<svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
+
   const DEMO_USERS = [
     { username:"spg00123", password:"Campina2026", role:"SPG", name:"Nadia Putri", teamCode:"TL 1", assignedStoreIds:["ST-001"] },
     { username:"tl000123", password:"Campina2026", role:"TL", name:"Rizky Pratama", teamCode:"TL 1" },
@@ -152,20 +179,29 @@
     const connected = !!CFG.apiUrl;
     $("#app").innerHTML = `
       <main class="login-page">
-        <section class="login-showcase">
-          <div class="login-brand"><img src="assets/icons/icon-192.png" alt="Campina"><div><b>Campina POS</b><small>FIELD SALES & MONITORING</small></div></div>
-          <div class="login-message"><div class="eyebrow">${esc(CFG.eventName || "Nataru 2026")} · FIELD OPERATION</div><h1>Sell good.<br>Feel good.</h1><p>Satu ruang kerja untuk aktivitas lapangan, pencatatan penjualan, kontrol tim, dan insight performa Campina.</p></div>
-          <div class="login-bubbles"><span>Field Sales</span><span>GPS Attendance</span><span>Receipt Proof</span><span>Live Monitoring</span></div>
+        <section class="login-showcase bento-dark">
+          <div class="login-brand"><img src="assets/brand/campina-logo.png" alt="Campina"><span>Campina POS</span></div>
+          <div class="login-art" aria-hidden="true">
+            <span class="login-art-core">${glyph("store")}</span>
+            <span class="login-art-orbit login-art-pin">${glyph("pin")}</span>
+            <span class="login-art-orbit login-art-receipt">${glyph("receipt")}</span>
+          </div>
+          <div class="login-message">
+            <span class="dark-chip">${esc(CFG.eventName || "Nataru 2026")}</span>
+            <h1>Operasional penjualan lapangan</h1>
+            <p>Check-in outlet, catat penjualan, dan pantau approval di satu workspace.</p>
+          </div>
         </section>
-        <section class="login-panel">
+        <section class="login-panel bento-card">
           <form class="login-form" id="login-form">
-            <div class="eyebrow">WELCOME BACK</div><h2>Masuk ke workspace.</h2><p>Gunakan username dan password yang terdaftar.</p>
-            <div class="field"><label for="username">USERNAME</label><input id="username" name="username" autocomplete="username" minlength="8" maxlength="60" placeholder="Minimal 8 karakter" required></div>
-            <div class="field"><label for="password">PASSWORD</label><input id="password" name="password" type="password" autocomplete="current-password" minlength="8" placeholder="Minimal 8 karakter" required></div>
-            <button class="btn btn-primary btn-block" id="login-submit" type="submit">Masuk ke Campina POS <span>↗</span></button>
+            <div class="icon-well login-lock">${glyph("shield")}</div>
+            <h2>Masuk ke workspace</h2><p>Gunakan username dan password yang terdaftar.</p>
+            <div class="field"><label for="username">Username</label><input id="username" name="username" autocomplete="username" minlength="8" maxlength="60" placeholder="Minimal 8 karakter" required></div>
+            <div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" minlength="8" placeholder="Minimal 8 karakter" required></div>
+            <button class="btn btn-primary btn-block" id="login-submit" type="submit">Masuk ke Campina POS ${glyph("arrow")}</button>
+            <div class="login-loading skeleton" aria-hidden="true"></div>
             ${!connected && isDemo() ? `<div class="demo-note"><b>Mode demo / preview</b><br>Username: <code>spg00123</code> · <code>tl000123</code> · <code>admin123</code> · <code>superadmin1</code> · <code>client001</code><br>Password semua akun: <code>Campina2026</code></div>` : ""}
             ${!connected && !isDemo() ? `<div class="demo-note">Aplikasi belum terhubung. Isi <code>apiUrl</code> di <code>config.js</code> dengan URL Apps Script Web App.</div>` : ""}
-            <div class="login-footer">Protected access · Activity is logged for operational audit<br>© Campina POS · Field Sales Monitoring</div>
           </form>
         </section>
       </main>`;
@@ -350,48 +386,45 @@
 
   function navForRole(role) {
     if (role === "CLIENT") return [
-      ["home","⌂","Executive"],["transactions","▤","Transaksi"],["products","❄","Produk"],["audit","◷","Audit"]
+      ["home","home","Executive"],["transactions","receipt","Transaksi"],["products","package","Produk"],["audit","clock","Audit"]
     ];
     if (role === "SPG") return [
-      ["home","⌂","Ringkasan"],["sale","＋","Input Sales"],["history","▤","Riwayat"],["profile","◉","Akun"]
+      ["home","home","Ringkasan"],["sale","plus","Input Sales"],["history","receipt","Riwayat"],["profile","user","Akun"]
     ];
     if (role === "TL") return [
-      ["home","⌂","Monitoring"],["team","♧","Tim SPG"],["approvals","✓","Approval"],["audit","◷","Aktivitas"]
+      ["home","home","Monitoring"],["team","users","Tim SPG"],["approvals","check","Approval"],["audit","clock","Aktivitas"]
     ];
     if (role === "ADMIN") return [
-      ["home","⌂","Dashboard"],["transactions","▤","Transaksi"],["products","❄","Produk"],["users","♙","Pengguna"],["audit","◷","Audit"]
+      ["home","home","Dashboard"],["transactions","receipt","Transaksi"],["products","package","Produk"],["users","users","Pengguna"],["audit","clock","Audit"]
     ];
     return [
-      ["home","⌂","Executive"],["transactions","▤","Transaksi"],["products","❄","Produk"],["users","♙","Pengguna"],["audit","◷","Audit"]
+      ["home","home","Executive"],["transactions","receipt","Transaksi"],["products","package","Produk"],["users","users","Pengguna"],["audit","clock","Audit"]
     ];
   }
   function appShell(content) {
     const profile = session.profile;
     const fieldLocked = (profile.role === "SPG" || profile.role === "TL") && !data.activeCheckIn;
     const nav = fieldLocked ? [] : navForRole(profile.role);
-    const navHtml = nav.map(([key,ico,label]) => `<button class="nav-btn ${view===key?"active":""}" data-view="${key}"><span class="nav-ico">${ico}</span><span>${label}</span></button>`).join("");
+    const navHtml = nav.map(([key, icon, label]) => `<button class="nav-btn ${view === key ? "active" : ""}" data-view="${key}" aria-current="${view === key ? "page" : "false"}"><span class="nav-ico">${glyph(icon)}</span><span>${label}</span></button>`).join("");
     const userInitial = initials(profile.name || profile.username);
-    return `<div class="app-shell">
-      <aside class="sidebar">
-        <div class="brand"><img src="assets/icons/icon-192.png" alt="Campina logo"><div class="brand-copy"><strong>Campina POS</strong><small>FIELD SALES HUB</small></div></div>
-        <div class="sidebar-label">${fieldLocked ? "ACCESS LOCKED" : "Workspace"}</div><nav class="nav-list">${navHtml}</nav>
-        <div class="sidebar-bottom"><div class="side-promo"><b>Goodness in every move.</b><span>One field. One team. One clear picture.</span></div>
-          <div class="user-mini"><div class="avatar">${userInitial}</div><div class="user-mini-copy"><b>${esc(profile.name || profile.username)}</b><small>${esc(ROLE_LABEL[profile.role] || profile.role)}</small></div><button class="logout-icon" data-action="logout" title="Keluar">↗</button></div>
+    return `<div class="app-shell ${nav.length ? "has-dock" : ""}">
+      <header class="floating-header">
+        <div class="brand"><img src="assets/brand/campina-logo.png" alt=""><strong>Campina POS</strong></div>
+        <nav class="nav-list" aria-label="Navigasi utama">${navHtml}</nav>
+        <div class="header-account">
+          <div class="top-avatar"><span class="avatar" aria-hidden="true">${userInitial}</span><div><b>${esc(profile.name || profile.username)}</b><small>${esc(ROLE_LABEL[profile.role] || profile.role)}</small></div></div>
+          <button class="btn btn-light logout-icon" data-action="logout" aria-label="Keluar" title="Keluar">${glyph("logout")}</button>
         </div>
-      </aside>
+      </header>
       <main class="main">
-        <header class="topbar"><div><div class="mobile-brand"><img src="assets/icons/icon-192.png" alt=""><b>Campina POS</b></div><div class="breadcrumb">${esc(ROLE_LABEL[profile.role] || profile.role)} / ${esc(CFG.eventName || "Nataru 2026")}</div><div class="top-title">${pageTitle()}</div></div><div class="top-actions"><div class="live-pill"><span class="live-dot"></span><span id="sync-label">${syncLabel()}</span></div><div class="top-avatar"><div class="avatar">${userInitial}</div><small>${esc(profile.name || profile.username)}</small></div><button class="btn btn-light btn-sm mobile-logout" data-action="logout">Keluar</button></div></header>
+        <div class="context-bar"><span>${esc(CFG.eventName || "Nataru 2026")} <span class="context-divider">/</span> ${fieldLocked ? "Check-in" : esc(ROLE_LABEL[profile.role] || profile.role)}</span><div class="live-pill"><span class="live-dot" aria-hidden="true"></span><span id="sync-label">${syncLabel()}</span></div></div>
         ${isDemo() ? `<div class="offline-banner"><strong>DEMO MODE</strong> — data tersimpan lokal di browser ini dan tidak dikirim ke Google Sheets / Drive. Hubungkan Apps Script dan matikan demoMode sebelum operasional.</div>` : ""}
         <div class="offline-banner" id="connection-banner" ${navigator.onLine ? "hidden" : ""}>Koneksi terputus. Periksa jaringan sebelum mengirim transaksi.</div>
         <div id="view-root">${content}</div>
-        <div class="footer-note">Campina POS · Activity records are retained for audit · Last sync <span id="last-sync">${lastRefresh ? lastRefresh.toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}) : "—"}</span></div>
+        <div class="footer-note">Sinkronisasi terakhir <span id="last-sync">${lastRefresh ? lastRefresh.toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}) : "—"}</span></div>
       </main>
-      ${nav.length ? `<nav class="mobile-nav">${navHtml}</nav>` : ""}
+      ${nav.length ? `<nav class="mobile-nav" aria-label="Navigasi utama">${navHtml}</nav>` : ""}
     </div>`;
-  }
-  function pageTitle() {
-    const map = { home:"Overview",sale:"New Sales Entry",history:"Sales History",profile:"My Account",team:"Team Monitoring",approvals:"Transaction Review",audit:"Audit Trail",transactions:"Sales Transactions",products:"Product Master",users:"User Management" };
-    return map[view] || "Overview";
   }
 
   function render() {
@@ -430,15 +463,15 @@
     const stores = data.stores || [];
     const options = stores.map(s => `<option value="${esc(s.storeId)}" ${s.storeId === checkinStoreId ? "selected" : ""}>${esc(s.storeName)} — ${esc(s.city || "")}</option>`).join("");
     const isTL = profile.role === "TL";
-    return `<div class="checkin-hero"><div class="checkin-top"><div class="eyebrow">FIELD ACCESS CONTROL</div><h1>Mulai aktivitas<br>di outlet, ${esc((profile.name||profile.username).split(" ")[0])}.</h1><p>Untuk keamanan data dan validasi kehadiran, check-in wajib dilakukan sebelum membuka menu operasional.</p></div>
-      <div class="card checkin-body">
+    return `<div class="checkin-hero"><div class="checkin-top bento-dark"><span class="dark-chip">${glyph("pin")} Check-in outlet</span><h1>Mulai shift, ${esc((profile.name||profile.username).split(" ")[0])}</h1><p>Pilih outlet, ambil selfie, dan rekam GPS untuk membuka menu operasional.</p></div>
+      <div class="card bento-card checkin-body">
         <div class="field"><label for="checkin-store">${isTL ? "PILIH OUTLET KUNJUNGAN" : "OUTLET PENUGASAN"}</label><select id="checkin-store" ${checkingIn ? "disabled" : ""}>${options || `<option value="">Tidak ada outlet yang ditugaskan</option>`}</select><small>${isTL ? "TL dapat memilih outlet di dalam cluster yang menjadi tanggung jawabnya." : "Outlet diambil dari daftar penugasan pada master data."}</small></div>
-        <div class="bento bento-2" style="margin-top:14px">
-          <div class="photo-box" id="selfie-preview">${selfieDataUrl ? `<img src="${selfieDataUrl}" alt="Selfie check-in"><b>Selfie siap dikirim</b><small>Foto sudah dikompresi.</small>` : `<div class="photo-ico">📸</div><b>Selfie check-in</b><small>Gunakan kamera depan perangkat.</small>`}<label class="btn btn-light btn-sm">${selfieDataUrl ? "Ganti foto" : "Ambil selfie"}<input id="selfie-file" type="file" accept="image/*" capture="user" hidden></label></div>
-          <div class="photo-box"><div class="photo-ico">📍</div><b>Lokasi perangkat</b><small id="geo-label">${geo ? `${geo.lat.toFixed(5)}, ${geo.lng.toFixed(5)} · ±${Math.round(geo.accuracy)} m` : "Belum mengambil koordinat GPS."}</small><button class="btn btn-light btn-sm" id="get-location" ${locating || checkingIn ? "disabled" : ""}>${locating ? "Mengambil GPS…" : geo ? "Perbarui lokasi" : "Ambil lokasi GPS"}</button></div>
+        <div class="bento bento-2 section-grid">
+          <div class="photo-box" id="selfie-preview">${selfieDataUrl ? `<img src="${selfieDataUrl}" alt="Selfie check-in"><b>Selfie siap dikirim</b><small>Foto sudah dikompresi.</small>` : `<div class="photo-ico">${glyph("camera")}</div><b>Selfie check-in</b><small>Gunakan kamera depan perangkat.</small>`}<label class="btn btn-light btn-sm">${selfieDataUrl ? "Ganti foto" : "Ambil selfie"}<input id="selfie-file" type="file" accept="image/*" capture="user" hidden></label></div>
+          <div class="photo-box"><div class="photo-ico">${glyph("pin")}</div><b>Lokasi perangkat</b><small id="geo-label">${geo ? `${geo.lat.toFixed(5)}, ${geo.lng.toFixed(5)} · ±${Math.round(geo.accuracy)} m` : "Belum mengambil koordinat GPS."}</small><button class="btn btn-light btn-sm" id="get-location" ${locating || checkingIn ? "disabled" : ""}>${locating ? "Mengambil GPS…" : geo ? "Perbarui lokasi" : "Ambil lokasi GPS"}</button></div>
         </div>
-        <div class="check-step ${selfieDataUrl?"done":""}" style="margin-top:14px"><div class="step-ico">1</div><div><b>Foto selfie tersimpan</b><small>Foto menjadi bukti kehadiran di outlet.</small></div><span class="step-status">${selfieDataUrl?"SELESAI":"WAJIB"}</span></div>
-        <div class="check-step ${geo?"done":""}"><div class="step-ico">2</div><div><b>GPS berhasil direkam</b><small>${geo?`${geo.lat.toFixed(5)}, ${geo.lng.toFixed(5)} · ±${Math.round(geo.accuracy)} m`:"Aktifkan izin lokasi pada browser."}</small></div><span class="step-status">${geo?"SELESAI":"WAJIB"}</span></div>
+        <div class="check-step ${selfieDataUrl?"done":""}" style="margin-top:14px"><div class="step-ico">${glyph("camera")}</div><div><b>Selfie check-in</b><small>Foto menjadi bukti kehadiran di outlet.</small></div><span class="step-status">${selfieDataUrl?"SELESAI":"WAJIB"}</span></div>
+        <div class="check-step ${geo?"done":""}"><div class="step-ico">${glyph("pin")}</div><div><b>Lokasi GPS</b><small>${geo?`${geo.lat.toFixed(5)}, ${geo.lng.toFixed(5)} · ±${Math.round(geo.accuracy)} m`:"Aktifkan izin lokasi pada browser."}</small></div><span class="step-status">${geo?"SELESAI":"WAJIB"}</span></div>
         <button class="btn btn-primary btn-block" id="submit-checkin" ${(!selfieDataUrl || !geo || !stores.length || readingSelfie || locating || checkingIn)?"disabled":""}>${checkingIn ? "Menyimpan check-in…" : "Konfirmasi check-in →"}</button>
         <p class="card-note" style="margin:10px 0 0;text-align:center">Waktu, koordinat, dan foto akan tersimpan sebagai log aktivitas.</p>
       </div></div>`;
@@ -456,28 +489,28 @@
     const qty = mine.reduce((n,s)=>n+Number(s.totalQty||0),0);
     const amount = mine.reduce((n,s)=>n+Number(s.totalAmount||0),0);
     const store = data.activeCheckIn?.storeName || "Outlet";
-    return `<div class="welcome-banner"><div class="welcome-copy"><div class="eyebrow">YOUR FIELD WORKSPACE</div><h1>Good day, ${esc((session.profile.name||"SPG").split(" ")[0])}! 🍦</h1><p>Jaga momentum. Catat setiap penjualan dan pastikan bukti transaksi lengkap.</p></div><div class="banner-stat"><b>${esc(new Date().toLocaleDateString("id-ID",{day:"2-digit",month:"short"}))}</b><span>${esc(todayLabel())}</span></div></div>
-      <div class="page-head"><div><div class="eyebrow">TODAY AT A GLANCE</div><h1>Aktivitas penjualan</h1><p class="subhead">${esc(store)} · ${esc(data.activeCheckIn?.checkInAt ? new Date(data.activeCheckIn.checkInAt).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}) : "Sedang bertugas")}</p></div><button class="btn btn-yellow" data-view="sale">＋ Input penjualan</button></div>
+    return `<div class="welcome-banner bento-dark"><div class="welcome-copy"><span class="dark-chip">Shift aktif</span><h1>Halo, ${esc((session.profile.name||"SPG").split(" ")[0])}</h1><p>${esc(store)}</p></div><div class="banner-stat"><b>${esc(new Date().toLocaleDateString("id-ID",{day:"2-digit",month:"short"}))}</b><span>${esc(todayLabel())}</span></div></div>
+      <div class="page-head page-head-plain"><div><h2>Aktivitas penjualan</h2><p class="subhead">${esc(store)} · ${esc(data.activeCheckIn?.checkInAt ? new Date(data.activeCheckIn.checkInAt).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}) : "Sedang bertugas")}</p></div><button class="btn btn-yellow" data-view="sale">${glyph("plus")} Input penjualan</button></div>
       <div class="bento bento-4">
-        ${metric("▤",mine.length,"Transaksi hari ini","#e9f3ff","#126bb4")}
-        ${metric("▣",number(qty),"Produk terjual","#fff4bf","#b28a0d")}
-        ${metric("◷",money(amount),"Omzet tercatat","#e8f8f1","#16865f")}
-        ${metric("✓",mine.filter(s=>s.status==="TL_CONFIRMED"||s.status==="ADMIN_CONFIRMED").length,"Terkonfirmasi","#ffecec","#d44b4b")}
+        ${metric("receipt",mine.length,"Transaksi hari ini")}
+        ${metric("package",number(qty),"Produk terjual")}
+        ${metric("wallet",money(amount),"Omzet tercatat")}
+        ${metric("check",mine.filter(s=>s.status==="TL_CONFIRMED"||s.status==="ADMIN_CONFIRMED").length,"Terkonfirmasi")}
       </div>
-      <div class="bento bento-2" style="margin-top:16px">
-        <section class="card"><div class="card-head"><div class="card-title">Transaksi terakhir</div><span class="soft-badge">Aktivitas saya</span></div>${simpleSalesList(mineAll.slice(0,5))}</section>
-        <section class="card"><div class="card-head"><div class="card-title">Status shift</div><span class="status-badge status-ok">ON DUTY</span></div><div class="list"><div class="list-row"><div class="avatar">📍</div><div class="list-info"><b>${esc(store)}</b><small>${esc(data.activeCheckIn?.address || data.activeCheckIn?.checkInAt || "Outlet penugasan")}</small></div></div><div class="list-row"><div class="avatar">⏱</div><div class="list-info"><b>Check-in terekam</b><small>${data.activeCheckIn?.checkInAt ? new Date(data.activeCheckIn.checkInAt).toLocaleString("id-ID") : "Sesi aktif"}</small></div></div><div class="list-row"><div class="avatar">📸</div><div class="list-info"><b>Bukti selfie</b><small>Tersimpan pada log check-in</small></div></div></div><button class="btn btn-line btn-block" style="margin-top:18px" data-action="checkout">Selesaikan shift & check-out</button></section>
+      <div class="bento bento-2 section-grid">
+        <section class="card bento-card"><div class="card-head"><div class="card-title">Transaksi terakhir</div><span class="soft-badge">Aktivitas saya</span></div>${simpleSalesList(mineAll.slice(0,5))}</section>
+        <section class="card bento-card"><div class="card-head"><div class="card-title">Status shift</div><span class="status-badge status-ok">ON DUTY</span></div><div class="list"><div class="list-row"><div class="avatar">${glyph("pin")}</div><div class="list-info"><b>${esc(store)}</b><small>${esc(data.activeCheckIn?.address || data.activeCheckIn?.checkInAt || "Outlet penugasan")}</small></div></div><div class="list-row"><div class="avatar">${glyph("clock")}</div><div class="list-info"><b>Check-in terekam</b><small>${data.activeCheckIn?.checkInAt ? new Date(data.activeCheckIn.checkInAt).toLocaleString("id-ID") : "Sesi aktif"}</small></div></div><div class="list-row"><div class="avatar">${glyph("camera")}</div><div class="list-info"><b>Bukti selfie</b><small>Tersimpan pada log check-in</small></div></div></div><button class="btn btn-line btn-block" style="margin-top:18px" data-action="checkout">Selesaikan shift & check-out</button></section>
       </div>`;
   }
   function tlHome() {
     const team = data.team || [];
     const pending = data.sales.filter(s => s.tlCode === session.profile.teamCode && s.status === "PENDING_TL");
     const onDuty = team.filter(t=>t.status==="ON_DUTY").length;
-    return `<div class="welcome-banner"><div class="welcome-copy"><div class="eyebrow">TEAM LEADER CONTROL</div><h1>Lead the field.<br>Own the result.</h1><p>Pantau kehadiran, produktivitas, dan validasi transaksi seluruh SPG di cluster ${esc(session.profile.teamCode || "Anda")}.</p></div><div class="banner-stat"><b>${onDuty}/${team.length}</b><span>SPG ON DUTY</span></div></div>
-      <div class="page-head"><div><div class="eyebrow">TEAM SNAPSHOT</div><h1>Monitoring ${esc(session.profile.teamCode || "Tim")}</h1><p class="subhead">${esc(todayLabel())} · Check-in di ${esc(data.activeCheckIn?.storeName || "outlet")}</p></div><div class="tl-actions"><button class="btn btn-yellow" data-view="approvals">Review transaksi (${pending.length})</button><button class="btn btn-line" data-action="checkout">Check-out TL</button></div></div>
-      <div class="bento bento-4">${metric("♧",team.length,"SPG dalam tim","#e9f3ff","#126bb4")}${metric("●",onDuty,"Sedang bertugas","#e8f8f1","#16865f")}${metric("✓",team.length-onDuty,"Belum check-in","#fff4bf","#b28a0d")}${metric("!",pending.length,"Menunggu approval","#ffecec","#d44b4b")}</div>
-      <div class="bento bento-2" style="margin-top:16px"><section class="card"><div class="card-head"><div class="card-title">Status kehadiran SPG</div><span class="soft-badge">${esc(session.profile.teamCode || "Cluster")}</span></div>${team.length?team.map(t=>`<div class="list-row" style="margin:12px 0"><div class="avatar">${initials(t.name)}</div><div class="list-info"><b>${esc(t.name)}</b><small>${esc(t.storeName || "Belum check-in")} · ${number(t.totalQty||0)} unit · ${number(t.transactions||0)} transaksi</small></div><span class="status-badge ${t.status==="ON_DUTY"?"status-ok":"status-pending"}">${t.status==="ON_DUTY"?"ON DUTY":"OFF DUTY"}</span></div>`).join(""):`<div class="empty-state">Belum ada data SPG pada cluster ini.</div>`}</section>
-      <section class="card"><div class="card-head"><div class="card-title">Antrean approval</div><span class="status-badge status-pending">${pending.length} pending</span></div>${simpleSalesList(pending.slice(0,5))}<button class="btn btn-line btn-block" style="margin-top:14px" data-view="approvals">Buka approval center →</button></section></div>`;
+    return `<div class="welcome-banner bento-dark"><div class="welcome-copy"><span class="dark-chip">Team Leader</span><h1>Monitoring ${esc(session.profile.teamCode || "Tim")}</h1><p>Check-in di ${esc(data.activeCheckIn?.storeName || "outlet")}</p></div><div class="banner-stat"><b>${onDuty}/${team.length}</b><span>SPG ON DUTY</span></div></div>
+      <div class="page-head page-head-plain"><div><h2>Ringkasan tim</h2><p class="subhead">${esc(todayLabel())}</p></div><div class="tl-actions"><button class="btn btn-yellow" data-view="approvals">Review transaksi (${pending.length})</button><button class="btn btn-line" data-action="checkout">Check-out TL</button></div></div>
+      <div class="bento bento-4">${metric("users",team.length,"SPG dalam tim")}${metric("pin",onDuty,"Sedang bertugas")}${metric("clock",team.length-onDuty,"Belum check-in")}${metric("receipt",pending.length,"Menunggu approval")}</div>
+      <div class="bento bento-2 section-grid"><section class="card bento-card"><div class="card-head"><div class="card-title">Status kehadiran SPG</div><span class="soft-badge">${esc(session.profile.teamCode || "Cluster")}</span></div>${team.length?team.map(t=>`<div class="list-row" ><div class="avatar">${initials(t.name)}</div><div class="list-info"><b>${esc(t.name)}</b><small>${esc(t.storeName || "Belum check-in")} · ${number(t.totalQty||0)} unit · ${number(t.transactions||0)} transaksi</small></div><span class="status-badge ${t.status==="ON_DUTY"?"status-ok":"status-pending"}">${t.status==="ON_DUTY"?"ON DUTY":"OFF DUTY"}</span></div>`).join(""):emptyState("Belum ada data SPG pada cluster ini.")}</section>
+      <section class="card bento-card"><div class="card-head"><div class="card-title">Antrean approval</div><span class="status-badge status-pending">${pending.length} pending</span></div>${simpleSalesList(pending.slice(0,5))}<button class="btn btn-line btn-block" style="margin-top:14px" data-view="approvals">Buka approval center ${glyph("arrow")}</button></section></div>`;
   }
   function executiveHome() {
     const d = data.dashboard || {};
@@ -489,98 +522,142 @@
     const priceMissing = Number(d.priceMissing ?? (data.products || []).filter(p=>Number(p.price||0)<=0).length);
     const priceReady = Math.max(0,totalSku-priceMissing);
     const outletCount = Number(d.outletCount ?? data.stores.length);
-    return `<div class="page-head"><div><div class="eyebrow">${isClient?"CLIENT VIEW · READ ONLY":"OPERATIONS COMMAND CENTER"}</div><h1>Executive dashboard.</h1><p class="subhead">Visibilitas aktivitas lapangan dan performa penjualan Campina · ${esc(todayLabel())}</p></div><button class="btn btn-line" data-action="refresh">↻ Sync data</button></div>
-      <div class="bento bento-4">
-        ${metric("▤",number(d.transactions ?? sales.length),"Total transaksi","#e9f3ff","#126bb4")}
-        ${metric("▣",number(d.totalQty ?? sales.reduce((a,s)=>a+Number(s.totalQty||0),0)),"Unit tervalidasi","#fff4bf","#b28a0d")}
-        ${metric("◷",money(d.totalAmount ?? sales.reduce((a,s)=>a+Number(s.totalAmount||0),0)),"Omzet tervalidasi","#e8f8f1","#16865f")}
-        ${metric("●",`${number(d.activeSpg ?? 0)}`,"SPG sedang bertugas","#ffecec","#d44b4b")}
+    const pending = d.pending ?? sales.filter(s=>s.status==="PENDING_TL").length;
+    const confirmed = d.confirmed ?? sales.filter(s=>s.status==="TL_CONFIRMED").length;
+    const final = d.adminConfirmed ?? sales.filter(s=>s.status==="ADMIN_CONFIRMED").length;
+    const rejected = d.rejected ?? sales.filter(s=>s.status==="TL_REJECTED"||s.status==="ADMIN_REJECTED").length;
+    return `
+      <div class="overview-top">
+        <div class="overview-intro">
+          <div class="overview-date">${glyph("calendar")} ${esc(todayLabel())}${isClient ? '<span class="soft-badge">Read only</span>' : ""}</div>
+          <h1>Executive dashboard</h1>
+          <p class="overview-greeting">Halo, ${esc((session.profile.name || session.profile.username).split(" ")[0])}</p>
+          <div class="status-strip" aria-label="Ringkasan status transaksi">
+            <span class="strip-pill strip-final"><b>${number(final)}</b> Final Admin</span>
+            <span class="strip-pill strip-pending"><b>${number(pending)}</b> Menunggu TL</span>
+            <span class="strip-pill strip-confirmed"><b>${number(confirmed)}</b> TL confirmed</span>
+            <span class="strip-pill striped-bg"><b>${number(rejected)}</b> Ditolak</span>
+          </div>
+        </div>
+        <div class="overview-summary">
+          <button class="btn btn-line btn-sm sync-button" data-action="refresh">${glyph("refresh")} Sync data</button>
+          <div class="overview-kpis">
+            <div class="headline-kpi"><strong>${number(d.transactions ?? sales.length)}</strong><span>Total transaksi</span></div>
+            <div class="headline-kpi"><strong>${number(d.totalQty ?? sales.reduce((a,s)=>a+Number(s.totalQty||0),0))}</strong><span>Unit tervalidasi</span></div>
+            <div class="headline-kpi amount-kpi"><strong>${money(d.totalAmount ?? sales.reduce((a,s)=>a+Number(s.totalAmount||0),0))}</strong><span>Omzet tervalidasi</span></div>
+          </div>
+        </div>
       </div>
-      <div class="bento bento-2" style="margin-top:16px">
-        <section class="card"><div class="card-head"><div><div class="card-title">Volume penjualan per cluster</div><div class="card-note">Unit dari transaksi TL / Admin confirmed</div></div><span class="soft-badge">6 Cluster TL</span></div>
-          <div class="chart-bars">${byTL.map(x=>`<div class="bar-col"><div class="bar-number">${number(x.qty)}</div><div class="bar" style="height:${Math.max(4,Math.round(x.qty/max*100))}%"></div><div class="bar-label">${x.code.replace("TL ","")}</div></div>`).join("")}</div>
+      <div class="bento bento-grid executive-grid">
+        <section class="card bento-card span-7">
+          <div class="card-head">
+            <div><h2 class="card-title">Volume penjualan per cluster</h2><div class="card-note">Unit dari transaksi TL / Admin confirmed</div></div>
+            <span class="icon-well">${glyph("package")}</span>
+          </div>
+          <div class="chart-bars" role="group" aria-label="Unit tervalidasi per cluster">
+            ${byTL.map(x=>`<div class="bar-col" aria-label="${x.code}, ${number(x.qty)} unit">
+              <div class="bar-track"><div class="bar ${!x.qty ? "bar-empty" : x.qty === max ? "bar-highlight" : ""}" style="height:${Math.max(4,Math.round(x.qty/max*100))}%"></div></div>
+              <div class="bar-number">${number(x.qty)}</div><div class="bar-label">${x.code}</div>
+            </div>`).join("")}
+          </div>
         </section>
-        <section class="card"><div class="card-head"><div class="card-title">Pipeline validasi</div><span class="card-note">Status transaksi</span></div>
-          ${pipelineRow("Menunggu TL",d.pending ?? sales.filter(s=>s.status==="PENDING_TL").length,"#f1b83b")}
-          ${pipelineRow("TL confirmed",d.confirmed ?? sales.filter(s=>s.status==="TL_CONFIRMED").length,"#208f69")}
-          ${pipelineRow("Admin confirmed",d.adminConfirmed ?? sales.filter(s=>s.status==="ADMIN_CONFIRMED").length,"#1471bd")}
-          <div class="card-note">Omzet final Admin <strong>${money(d.finalAmount)}</strong></div>
-          ${pipelineRow("Ditolak",d.rejected ?? sales.filter(s=>s.status==="TL_REJECTED"||s.status==="ADMIN_REJECTED").length,"#dc5555")}
+        <section class="card bento-card bento-dark span-5 pipeline-card">
+          <div class="card-head"><h2 class="card-title">Pipeline validasi</h2><span class="icon-well">${glyph("shield")}</span></div>
+          <div class="pipeline-amount"><span>Omzet final Admin</span><strong>${money(d.finalAmount)}</strong></div>
+          <div class="pipeline-rows">
+            ${pipelineRow("Menunggu TL",pending,"var(--brand-gold)")}
+            ${pipelineRow("TL confirmed",confirmed,"#9CA3AF")}
+            ${pipelineRow("Admin confirmed",final,"var(--brand-gold)")}
+            ${pipelineRow("Ditolak",rejected,"#9CA3AF")}
+          </div>
         </section>
-      </div>
-      <div class="bento bento-2" style="margin-top:16px">
-        <section class="card"><div class="card-head"><div class="card-title">Aktivitas transaksi terkini</div><button class="btn btn-light btn-sm" data-view="transactions">Lihat semua</button></div>${simpleSalesList(sales.slice(0,6))}</section>
-        <section class="card"><div class="card-head"><div class="card-title">Live field presence</div><span class="soft-badge">${number(d.activeSpg ?? 0)} SPG aktif</span></div>${livePresenceList()}</section>
-      </div>
-      <div class="bento" style="margin-top:16px">
-        <section class="card"><div class="card-head"><div class="card-title">Program readiness</div><span class="soft-badge">Workbook baseline</span></div>
-          <div class="list-row" style="margin:13px 0"><div class="avatar">🏬</div><div class="list-info"><b>Outlet terplotting</b><small>${outletCount} outlet · 6 cluster TL</small><div class="progress" style="margin-top:7px"><span style="width:100%"></span></div></div><div class="list-trailing"><b>${outletCount}/${outletCount}</b><small>100%</small></div></div>
-          <div class="list-row" style="margin:13px 0"><div class="avatar">❄</div><div class="list-info"><b>Master produk</b><small>${totalSku} SKU dari workbook</small><div class="progress" style="margin-top:7px"><span style="width:100%"></span></div></div><div class="list-trailing"><b>${totalSku}</b><small>SKU</small></div></div>
-          <div class="list-row" style="margin:13px 0"><div class="avatar">💳</div><div class="list-info"><b>Kelengkapan harga SKU</b><small>${priceMissing ? `${priceMissing} harga perlu dilengkapi` : "Seluruh harga sudah tersedia"}</small><div class="progress" style="margin-top:7px"><span style="width:${totalSku?Math.round(priceReady/totalSku*100):0}%;background:#e7ac2b"></span></div></div><div class="list-trailing"><b>${priceReady}/${totalSku}</b><small>Siap jual</small></div></div>
-          <div class="card-note" style="margin-top:15px">${priceMissing ? "SKU tanpa harga diblokir saat transaksi agar omzet tidak tercatat keliru." : "Master harga lengkap; omzet transaksi menggunakan harga SKU yang tersimpan."}</div>
+        <section class="card bento-card span-5">
+          <div class="card-head"><h2 class="card-title">Transaksi terkini</h2><button class="btn btn-light btn-sm" data-view="transactions">Lihat semua ${glyph("arrow")}</button></div>
+          ${simpleSalesList(sales.slice(0,6))}
         </section>
-      </div>
-      <div class="bento bento-2" style="margin-top:16px">
-        <section class="card"><div class="card-head"><div class="card-title">Top SPG · unit tervalidasi</div><span class="soft-badge">TL / Admin confirmed</span></div>${rankingSpg(d.topSpg||[])}</section>
-        <section class="card"><div class="card-head"><div class="card-title">Top SKU · unit terjual</div><span class="soft-badge">TL / Admin confirmed</span></div>${rankingProducts(d.topProducts||[])}</section>
+        <div class="side-stack span-7">
+          <section class="card bento-card">
+            <div class="card-head"><h2 class="card-title">Live field presence</h2><span class="status-badge status-ok">${number(d.activeSpg ?? 0)} SPG aktif</span></div>
+            ${livePresenceList()}
+          </section>
+          <section class="card bento-card">
+            <div class="card-head"><h2 class="card-title">Kesiapan program</h2><span class="icon-well">${glyph("activity")}</span></div>
+            <div class="list">
+              <div class="list-row"><div class="avatar">${glyph("store")}</div><div class="list-info"><b>Outlet terplotting</b><small>${outletCount} outlet · 6 cluster TL</small><div class="progress readiness-progress"><span style="width:100%"></span></div></div><div class="list-trailing"><b>${outletCount}/${outletCount}</b><small>100%</small></div></div>
+              <div class="list-row"><div class="avatar">${glyph("package")}</div><div class="list-info"><b>Master produk</b><small>${totalSku} SKU dari workbook</small><div class="progress readiness-progress"><span style="width:100%"></span></div></div><div class="list-trailing"><b>${totalSku}</b><small>SKU</small></div></div>
+              <div class="list-row"><div class="avatar">${glyph("wallet")}</div><div class="list-info"><b>Kelengkapan harga SKU</b><small>${priceMissing ? `${priceMissing} harga perlu dilengkapi` : "Seluruh harga sudah tersedia"}</small><div class="progress readiness-progress"><span style="width:${totalSku?Math.round(priceReady/totalSku*100):0}%"></span></div></div><div class="list-trailing"><b>${priceReady}/${totalSku}</b><small>Siap jual</small></div></div>
+            </div>
+            <p class="card-note">${priceMissing ? "SKU tanpa harga diblokir saat transaksi agar omzet tidak tercatat keliru." : "Master harga lengkap; omzet transaksi menggunakan harga SKU yang tersimpan."}</p>
+          </section>
+        </div>
+        <div class="rankings">
+          <section class="card bento-card"><div class="card-head"><h2 class="card-title">Top SPG</h2><span class="icon-well">${glyph("users")}</span></div>${rankingSpg(d.topSpg||[])}</section>
+          <section class="card bento-card"><div class="card-head"><h2 class="card-title">Top SKU</h2><span class="icon-well">${glyph("package")}</span></div>${rankingProducts(d.topProducts||[])}</section>
+        </div>
       </div>`;
   }
 
   function rankingSpg(rows) {
-    if (!rows.length) return `<div class="empty-state">Belum ada penjualan yang dikonfirmasi.</div>`;
+    if (!rows.length) return emptyState("Belum ada penjualan yang dikonfirmasi.");
     return `<div class="list">${rows.slice(0,5).map((r,i)=>`<div class="list-row"><div class="rank-pill">${i+1}</div><div class="list-info"><b>${esc(r.name||r.username)}</b><small>${number(r.transactions||0)} transaksi</small></div><div class="list-trailing"><b>${number(r.totalQty||0)} unit</b><small>${money(r.totalAmount||0)}</small></div></div>`).join("")}</div>`;
   }
   function rankingProducts(rows) {
-    if (!rows.length) return `<div class="empty-state">Belum ada SKU dalam transaksi tervalidasi.</div>`;
+    if (!rows.length) return emptyState("Belum ada SKU dalam transaksi tervalidasi.");
     return `<div class="list">${rows.slice(0,5).map((r,i)=>`<div class="list-row"><div class="rank-pill">${i+1}</div><div class="list-info"><b>${esc(r.name||r.sku)}</b><small>${esc(r.sku)}</small></div><div class="list-trailing"><b>${number(r.qty||0)} unit</b><small>${money(r.amount||0)}</small></div></div>`).join("")}</div>`;
   }
 
   function livePresenceList() {
     const rows = (data.liveCheckIns || []).filter(c => c.role === "SPG" || c.role === "TL");
-    if (!rows.length) return `<div class="empty-state"><div class="empty-ico">📍</div>Belum ada SPG/TL yang check-in aktif.</div>`;
+    if (!rows.length) return emptyState("Belum ada SPG/TL yang check-in aktif.", "pin");
     const names = new Map((data.users || []).map(u=>[u.username,u.name]));
-    return `<div class="table-wrap" id="live-presence-scroll"><table><thead><tr><th>Personel</th><th>Outlet</th><th>Check-in</th><th>Lokasi & bukti</th></tr></thead><tbody>${rows.map(c=>{
+    return `<div class="table-wrap" tabindex="0" aria-label="Tabel data, gulir untuk melihat kolom selengkapnya" id="live-presence-scroll"><table><thead><tr><th>Personel</th><th>Outlet</th><th>Check-in</th><th>Lokasi & bukti</th></tr></thead><tbody>${rows.map(c=>{
       const coords = Number.isFinite(Number(c.lat)) && Number.isFinite(Number(c.lng)) ? `https://www.google.com/maps?q=${encodeURIComponent(c.lat+","+c.lng)}` : "";
-      return `<tr><td><strong>${esc(names.get(c.username)||c.personName||c.username)}</strong><br><small>${esc(c.role)} · ${esc(c.tlCode||"")}</small></td><td>${esc(c.storeName||"—")}</td><td>${c.checkInAt?new Date(c.checkInAt).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}):"—"}<br><small>±${number(c.accuracy||0)} m</small></td><td>${coords?`<a class="map-link" href="${coords}" target="_blank" rel="noopener">Buka peta ↗</a>`:"—"} ${c.checkInId?`<button class="btn btn-light btn-sm" data-action="view-selfie" data-id="${esc(c.checkInId)}">Selfie</button>`:""}</td></tr>`;
+      return `<tr><td><div class="presence-person"><span class="avatar" aria-hidden="true">${initials(names.get(c.username)||c.personName||c.username)}</span><div><strong>${esc(names.get(c.username)||c.personName||c.username)}</strong><br><small>${esc(c.role)} · ${esc(c.tlCode||"")}</small></div></div></td><td>${esc(c.storeName||"—")}</td><td>${c.checkInAt?new Date(c.checkInAt).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}):"—"}<br><small>±${number(c.accuracy||0)} m</small></td><td>${coords?`<a class="map-link" href="${coords}" target="_blank" rel="noopener">Buka peta ${glyph("external")}</a>`:"—"} ${c.checkInId?`<button class="btn btn-light btn-sm" data-action="view-selfie" data-id="${esc(c.checkInId)}">Selfie</button>`:""}</td></tr>`;
     }).join("")}</tbody></table></div>`;
   }
-  function metric(icon,value,label,bg,color) {
-    return `<article class="card metric-card" style="--orb:${bg};--icon-bg:${bg};--icon-color:${color}"><div class="metric-top"><div class="metric-icon">${icon}</div><span class="card-note">LIVE</span></div><div class="metric-value">${value}</div><div class="metric-label">${label}</div></article>`;
+  function metric(icon, value, label) {
+    return `<article class="card bento-card metric-card"><div class="metric-top"><span class="icon-well">${glyph(icon)}</span></div><div class="metric-value">${value}</div><div class="metric-label">${label}</div></article>`;
   }
-  function pipelineRow(label,value,color) {
-    return `<div style="margin:15px 0"><div class="row" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px"><span style="font-size:10px;font-weight:800;color:#6f8094">${label}</span><b style="font-size:11px;color:var(--navy)">${number(value)}</b></div><div class="progress"><span style="width:${Math.min(100,Number(value)*12)}%;background:${color}"></span></div></div>`;
+
+  function pipelineRow(label, value, color) {
+    return `<div class="pipeline-row"><div><span>${label}</span><b>${number(value)}</b></div><div class="progress"><span style="width:${Math.min(100,Number(value)*12)}%;background:${color}"></span></div></div>`;
   }
+
+  function emptyState(message, icon = "inbox") {
+    return `<div class="empty-state"><span class="empty-ico">${glyph(icon)}</span><span>${esc(message)}</span></div>`;
+  }
+
   function statusBadge(status) {
     const map = { PENDING_TL:["Menunggu TL","status-pending"],TL_CONFIRMED:["TL confirmed","status-ok"],ADMIN_CONFIRMED:["Admin confirmed","status-info"],TL_REJECTED:["Ditolak TL","status-reject"],ADMIN_REJECTED:["Ditolak Admin","status-reject"] };
     const item = map[status] || [status || "—","status-info"];
-    return `<span class="status-badge ${item[1]}">${item[0]}</span>`;
+    return `<span class="status-badge ${item[1]}">${esc(item[0])}</span>`;
   }
   function simpleSalesList(sales) {
-    if (!sales?.length) return `<div class="empty-state"><div class="empty-ico">🧾</div>Belum ada transaksi.</div>`;
-    return `<div class="list">${sales.map(s=>`<div class="list-row"><div class="avatar">🧾</div><div class="list-info"><b>${esc(s.storeName || s.spgName || s.username || "Transaksi")}</b><small>${esc(s.saleId)} · ${s.createdAt?new Date(s.createdAt).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}):""} · ${number(s.totalQty)} unit</small></div><div class="list-trailing"><b>${money(s.totalAmount)}</b><small>${statusBadge(s.status)}</small></div></div>`).join("")}</div>`;
+    if (!sales?.length) return emptyState("Belum ada transaksi.", "receipt");
+    return `<div class="list">${sales.map(s=>`<div class="list-row"><div class="avatar">${glyph("receipt")}</div><div class="list-info"><b>${esc(s.storeName || s.spgName || s.username || "Transaksi")}</b><small>${esc(s.saleId)} · ${s.createdAt?new Date(s.createdAt).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}):""} · ${number(s.totalQty)} unit</small></div><div class="list-trailing"><b>${money(s.totalAmount)}</b><small>${statusBadge(s.status)}</small></div></div>`).join("")}</div>`;
   }
 
   function salesEntryView() {
     const products = data.products.filter(p => p.active !== false);
     const locked = savingSale || Boolean(pendingSale);
     const { qty, amount } = draftTotals();
-    return `<div class="page-head"><div><div class="eyebrow">POINT OF SALE</div><h1>Catat penjualan.</h1><p class="subhead">Satu transaksi wajib dilengkapi foto struk pembelian.</p></div><span class="status-badge status-ok">CHECK-IN AKTIF</span></div>
+    return `<div class="page-head bento-dark"><div><div class="eyebrow">POINT OF SALE</div><h1>Catat penjualan.</h1><p class="subhead">Satu transaksi wajib dilengkapi foto struk pembelian.</p></div><span class="status-badge status-ok">CHECK-IN AKTIF</span></div>
       <form id="sale-form" class="bento bento-2">
-        <section class="card"><div class="card-head"><div class="card-title">Detail transaksi</div><span class="soft-badge">Step 01</span></div>
+        <section class="card bento-card"><div class="card-head"><div class="card-title">Detail transaksi</div><span class="icon-well">${glyph("package")}</span></div>
           <div class="field"><label>OUTLET</label><input value="${esc(data.activeCheckIn?.storeName || "Outlet check-in")}" readonly></div>
           <div class="field" style="margin-top:12px"><label>TANGGAL & WAKTU</label><input value="${esc(new Date().toLocaleString("id-ID"))}" readonly></div>
-          <div class="card-head" style="margin-top:21px"><div class="card-title">Daftar produk</div><button type="button" class="btn btn-light btn-sm" id="add-product-line" ${locked || saleDraftItems.length >= 100 ? "disabled" : ""}>＋ Tambah SKU</button></div>
+          <div class="card-head" style="margin-top:21px"><div class="card-title">Daftar produk</div><button type="button" class="btn btn-light btn-sm" id="add-product-line" ${locked || saleDraftItems.length >= 100 ? "disabled" : ""}>${glyph("plus")} Tambah SKU</button></div>
           <div id="product-lines">${productLineMarkup(products, locked)}</div>
-          <div class="row" style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);margin-top:17px;padding-top:15px"><span style="font-size:11px;color:#76869a;font-weight:800">TOTAL UNIT</span><b id="total-qty" style="font-size:22px;color:var(--navy)">${number(qty)}</b></div>
+          <div class="row" style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);margin-top:17px;padding-top:15px"><span class="totals-label">Total unit</span><b id="total-qty">${number(qty)}</b></div>
           <div class="card-note">Estimasi subtotal <strong id="total-amount">${money(amount)}</strong></div>
           <div class="card-note" style="margin-top:8px">Subtotal mengikuti master harga. Harga final dicatat saat transaksi tersimpan.</div>
         </section>
-        <section class="card"><div class="card-head"><div class="card-title">Bukti pembelian</div><span class="soft-badge">Step 02</span></div>
-          <div class="photo-box" id="receipt-preview">${receiptDataUrl ? `<img src="${esc(receiptDataUrl)}" alt="Foto struk"><b>Bukti struk siap dikirim</b>` : `<div class="photo-ico">🧾</div><b>Foto struk pembelian</b><small>Pastikan nominal dan detail transaksi terbaca.</small>`}
+        <section class="card bento-card"><div class="card-head"><div class="card-title">Bukti pembelian</div><span class="icon-well">${glyph("camera")}</span></div>
+          <div class="photo-box" id="receipt-preview">${receiptDataUrl ? `<img src="${esc(receiptDataUrl)}" alt="Foto struk"><b>Bukti struk siap dikirim</b>` : `<div class="photo-ico">${glyph("receipt")}</div><b>Foto struk pembelian</b><small>Pastikan nominal dan detail transaksi terbaca.</small>`}
             ${readingReceipt ? "<small>Memproses foto…</small>" : ""}
             ${locked ? "" : `<label class="btn btn-light btn-sm">${receiptDataUrl ? "Ganti foto" : "Ambil / pilih foto"}<input id="receipt-file" type="file" accept="image/*" capture="environment" hidden></label>`}</div>
           <div class="field" style="margin-top:15px"><label for="sale-note">CATATAN (OPSIONAL)</label><textarea id="sale-note" rows="3" maxlength="500" ${locked ? "disabled" : ""} placeholder="Contoh: transaksi promo bundling / catatan outlet">${esc(saleNote)}</textarea></div>
-          <div style="margin-top:18px"><button class="btn btn-primary btn-block" id="save-sale" type="submit" ${savingSale || readingReceipt || checkingOut ? "disabled" : ""}>${savingSale ? "Mengirim transaksi…" : pendingSale ? "Coba kirim ulang" : "Kirim transaksi untuk approval →"}</button></div>
+          <div style="margin-top:18px"><button class="btn btn-primary btn-block" id="save-sale" type="submit" ${savingSale || readingReceipt || checkingOut ? "disabled" : ""}>${savingSale ? "Mengirim transaksi…" : pendingSale ? "Coba kirim ulang" : "Kirim transaksi untuk approval"}</button></div>
           ${pendingSale && !savingSale ? `<p class="card-note" role="status">Status pengiriman belum pasti. Kirim ulang draft yang sama untuk memeriksa hasil tanpa membuat duplikat.</p>` : ""}
           <p class="card-note" style="margin:10px 0 0">Omzet masuk rekap tervalidasi setelah dikonfirmasi TL.</p>
         </section>
@@ -593,7 +670,7 @@
         const label = priced ? money(p.price) : "harga belum diatur";
         return `<option value="${esc(p.sku)}" ${p.sku === item.sku ? "selected" : ""} ${!priced && !isDemo() ? "disabled" : ""}>${esc(p.sku)} · ${esc(p.name)} — ${label}</option>`;
       }).join("");
-      return `<div class="product-line"><select class="product-select" aria-label="Produk ${index + 1}" data-index="${index}" required ${locked ? "disabled" : ""}><option value="">Pilih SKU</option>${options}</select><input class="qty-input" data-index="${index}" type="number" min="1" max="9999" value="${esc(item.qty)}" aria-label="Jumlah produk ${index + 1}" required ${locked ? "disabled" : ""}><button type="button" class="remove-line" aria-label="Hapus produk ${index + 1}" data-remove-line="${index}" ${locked || saleDraftItems.length === 1 ? "disabled" : ""}>×</button></div>`;
+      return `<div class="product-line"><select class="product-select" aria-label="Produk ${index + 1}" data-index="${index}" required ${locked ? "disabled" : ""}><option value="">Pilih SKU</option>${options}</select><input class="qty-input" data-index="${index}" type="number" min="1" max="9999" value="${esc(item.qty)}" aria-label="Jumlah produk ${index + 1}" required ${locked ? "disabled" : ""}><button type="button" class="remove-line" aria-label="Hapus produk ${index + 1}" data-remove-line="${index}" ${locked || saleDraftItems.length === 1 ? "disabled" : ""}>${glyph("x")}</button></div>`;
     }).join("");
   }
 
@@ -611,38 +688,38 @@
 
   function historyView() {
     const sales = data.sales.filter(s=>s.username===session.profile.username);
-    return `<div class="page-head"><div><div class="eyebrow">MY PERFORMANCE</div><h1>Riwayat transaksi.</h1><p class="subhead">Transaksi terbaru dari akun ini.</p></div><button class="btn btn-yellow" data-view="sale">＋ Input sales</button></div><section class="card"><div class="table-wrap"><table><thead><tr><th>ID Transaksi</th><th>Waktu</th><th>Outlet</th><th>Qty</th><th>Nilai</th><th>Status</th></tr></thead><tbody>${sales.length?sales.map(s=>`<tr><td><strong>${esc(s.saleId)}</strong></td><td>${s.createdAt?new Date(s.createdAt).toLocaleString("id-ID"):"—"}</td><td>${esc(s.storeName||"—")}</td><td>${number(s.totalQty)}</td><td>${money(s.totalAmount)}</td><td>${statusBadge(s.status)}${s.tlReviewNote || s.reviewNote ? `<br><small>${esc(s.tlReviewNote || s.reviewNote)}</small>` : ""}</td></tr>`).join(""):`<tr><td colspan="6"><div class="empty-state">Belum ada data transaksi.</div></td></tr>`}</tbody></table></div></section>`;
+    return `<div class="page-head bento-dark"><div><div class="eyebrow">MY PERFORMANCE</div><h1>Riwayat transaksi.</h1><p class="subhead">Transaksi terbaru dari akun ini.</p></div><button class="btn btn-yellow" data-view="sale">${glyph("plus")} Input sales</button></div><section class="card bento-card"><div class="table-wrap" tabindex="0" aria-label="Tabel data, gulir untuk melihat kolom selengkapnya"><table><thead><tr><th>ID Transaksi</th><th>Waktu</th><th>Outlet</th><th>Qty</th><th>Nilai</th><th>Status</th></tr></thead><tbody>${sales.length?sales.map(s=>`<tr><td><strong>${esc(s.saleId)}</strong></td><td>${s.createdAt?new Date(s.createdAt).toLocaleString("id-ID"):"—"}</td><td>${esc(s.storeName||"—")}</td><td>${number(s.totalQty)}</td><td>${money(s.totalAmount)}</td><td>${statusBadge(s.status)}${s.tlReviewNote || s.reviewNote ? `<br><small>${esc(s.tlReviewNote || s.reviewNote)}</small>` : ""}</td></tr>`).join(""):`<tr><td colspan="6">${emptyState("Belum ada data transaksi.")}</td></tr>`}</tbody></table></div></section>`;
   }
   function teamView() {
     const team = data.team || [];
-    return `<div class="page-head"><div><div class="eyebrow">TEAM LEADER WORKSPACE</div><h1>Tim di bawah coverage.</h1><p class="subhead">Status kehadiran SPG sesuai cluster TL yang login.</p></div><span class="soft-badge">${esc(session.profile.teamCode||"Cluster")}</span></div><section class="card"><div class="table-wrap"><table><thead><tr><th>Nama SPG</th><th>Username</th><th>Outlet aktif</th><th>Status</th><th>Transaksi</th><th>Unit</th><th>Omzet tercatat</th><th>Update terakhir</th></tr></thead><tbody>${team.length?team.map(t=>`<tr><td><strong>${esc(t.name)}</strong></td><td>${esc(t.username)}</td><td>${esc(t.storeName||"—")}</td><td><span class="status-badge ${t.status==="ON_DUTY"?"status-ok":"status-pending"}">${t.status==="ON_DUTY"?"ON DUTY":"OFF DUTY"}</span></td><td>${number(t.transactions||0)}</td><td>${number(t.totalQty||0)}</td><td>${money(t.totalAmount||0)}</td><td>${t.lastUpdate?new Date(t.lastUpdate).toLocaleTimeString("id-ID"):"—"}</td></tr>`).join(""):`<tr><td colspan="8"><div class="empty-state">Belum ada SPG untuk cluster ini. Tambahkan akun dengan teamCode yang sesuai.</div></td></tr>`}</tbody></table></div></section>`;
+    return `<div class="page-head bento-dark"><div><div class="eyebrow">TEAM LEADER WORKSPACE</div><h1>Tim di bawah coverage.</h1><p class="subhead">Status kehadiran SPG sesuai cluster TL yang login.</p></div><span class="soft-badge">${esc(session.profile.teamCode||"Cluster")}</span></div><section class="card bento-card"><div class="table-wrap" tabindex="0" aria-label="Tabel data, gulir untuk melihat kolom selengkapnya"><table><thead><tr><th>Nama SPG</th><th>Username</th><th>Outlet aktif</th><th>Status</th><th>Transaksi</th><th>Unit</th><th>Omzet tercatat</th><th>Update terakhir</th></tr></thead><tbody>${team.length?team.map(t=>`<tr><td><strong>${esc(t.name)}</strong></td><td>${esc(t.username)}</td><td>${esc(t.storeName||"—")}</td><td><span class="status-badge ${t.status==="ON_DUTY"?"status-ok":"status-pending"}">${t.status==="ON_DUTY"?"ON DUTY":"OFF DUTY"}</span></td><td>${number(t.transactions||0)}</td><td>${number(t.totalQty||0)}</td><td>${money(t.totalAmount||0)}</td><td>${t.lastUpdate?new Date(t.lastUpdate).toLocaleTimeString("id-ID"):"—"}</td></tr>`).join(""):`<tr><td colspan="8">${emptyState("Belum ada SPG untuk cluster ini. Tambahkan akun dengan teamCode yang sesuai.")}</td></tr>`}</tbody></table></div></section>`;
   }
   function approvalsView() {
     const pending = data.sales.filter(s=>s.tlCode===session.profile.teamCode && s.status==="PENDING_TL");
-    return `<div class="page-head"><div><div class="eyebrow">TL TRANSACTION CONTROL</div><h1>Approval center.</h1><p class="subhead">Periksa bukti struk dan kesesuaian transaksi sebelum konfirmasi.</p></div><span class="status-badge status-pending">${pending.length} menunggu</span></div><section class="card"><div class="table-wrap"><table><thead><tr><th>ID / Waktu</th><th>SPG</th><th>Outlet</th><th>Produk</th><th>Qty</th><th>Bukti</th><th>Aksi</th></tr></thead><tbody>${pending.length?pending.map(s=>`<tr><td><strong>${esc(s.saleId)}</strong><br><small>${s.createdAt?new Date(s.createdAt).toLocaleString("id-ID"):""}</small></td><td>${esc(s.spgName||s.username)}</td><td>${esc(s.storeName||"—")}</td><td>${esc(s.itemSummary||"—")}</td><td>${number(s.totalQty)}</td><td>${s.receiptFileId||s.receiptDataUrl?`<button class="btn btn-light btn-sm" data-action="view-receipt" data-id="${esc(s.saleId)}">Lihat struk</button>`:"Tidak ada"}</td><td><div style="display:flex;gap:5px"><button class="btn btn-primary btn-sm" data-action="review-sale" data-id="${esc(s.saleId)}" data-decision="approve">✓</button><button class="btn btn-danger btn-sm" data-action="review-sale" data-id="${esc(s.saleId)}" data-decision="reject">×</button></div></td></tr>`).join(""):`<tr><td colspan="7"><div class="empty-state">Tidak ada transaksi yang menunggu approval.</div></td></tr>`}</tbody></table></div></section>`;
+    return `<div class="page-head bento-dark"><div><div class="eyebrow">TL TRANSACTION CONTROL</div><h1>Approval center.</h1><p class="subhead">Periksa bukti struk dan kesesuaian transaksi sebelum konfirmasi.</p></div><span class="status-badge status-pending">${pending.length} menunggu</span></div><section class="card bento-card"><div class="table-wrap" tabindex="0" aria-label="Tabel data, gulir untuk melihat kolom selengkapnya"><table><thead><tr><th>ID / Waktu</th><th>SPG</th><th>Outlet</th><th>Produk</th><th>Qty</th><th>Bukti</th><th>Aksi</th></tr></thead><tbody>${pending.length?pending.map(s=>`<tr><td><strong>${esc(s.saleId)}</strong><br><small>${s.createdAt?new Date(s.createdAt).toLocaleString("id-ID"):""}</small></td><td>${esc(s.spgName||s.username)}</td><td>${esc(s.storeName||"—")}</td><td>${esc(s.itemSummary||"—")}</td><td>${number(s.totalQty)}</td><td>${s.receiptFileId||s.receiptDataUrl?`<button class="btn btn-light btn-sm" data-action="view-receipt" data-id="${esc(s.saleId)}">Lihat struk</button>`:"Tidak ada"}</td><td><div style="display:flex;gap:5px"><button class="btn btn-primary btn-sm" data-action="review-sale" data-id="${esc(s.saleId)}" data-decision="approve" aria-label="Approve transaksi">${glyph("check")}</button><button class="btn btn-danger btn-sm" data-action="review-sale" data-id="${esc(s.saleId)}" data-decision="reject" aria-label="Tolak transaksi">${glyph("x")}</button></div></td></tr>`).join(""):`<tr><td colspan="7">${emptyState("Tidak ada transaksi yang menunggu approval.")}</td></tr>`}</tbody></table></div></section>`;
   }
   function transactionsView() {
     const role = session.profile.role;
     const visible = role === "ADMIN" || role === "SUPERADMIN" || role === "CLIENT" ? data.sales : [];
-    return `<div class="page-head"><div><div class="eyebrow">ALL AREA SALES</div><h1>Sales transactions.</h1><p class="subhead">${visible.length} transaksi ditampilkan. Export CSV mencakup seluruh transaksi.</p></div><button class="btn btn-line" data-action="export-csv">⇩ Export CSV</button></div><section class="card"><div class="table-wrap"><table><thead><tr><th>ID / Waktu</th><th>SPG</th><th>Outlet</th><th>Cluster</th><th>Qty</th><th>Nilai</th><th>Status</th><th>Bukti / Aksi</th></tr></thead><tbody>${visible.length?visible.map(s=>`<tr><td><strong>${esc(s.saleId)}</strong><br><small>${s.createdAt?new Date(s.createdAt).toLocaleString("id-ID"):""}</small></td><td>${esc(s.spgName||s.username)}</td><td>${esc(s.storeName||"—")}</td><td>${esc(s.tlCode||"—")}</td><td>${number(s.totalQty)}</td><td>${money(s.totalAmount)}</td><td>${statusBadge(s.status)}</td><td><div style="display:flex;gap:6px;flex-wrap:wrap">${s.receiptFileId||s.receiptDataUrl?`<button class="btn btn-light btn-sm" data-action="view-receipt" data-id="${esc(s.saleId)}">Lihat struk</button>`:"—"}${s.status==="TL_CONFIRMED" && (role==="ADMIN"||role==="SUPERADMIN")?`<button class="btn btn-primary btn-sm" data-action="admin-confirm" data-id="${esc(s.saleId)}">Confirm</button>`:""}</div></td></tr>`).join(""):`<tr><td colspan="8"><div class="empty-state">Belum ada transaksi yang masuk.</div></td></tr>`}</tbody></table></div></section>`;
+    return `<div class="page-head bento-dark"><div><div class="eyebrow">ALL AREA SALES</div><h1>Sales transactions.</h1><p class="subhead">${visible.length} transaksi ditampilkan. Export CSV mencakup seluruh transaksi.</p></div><button class="btn btn-line" data-action="export-csv">${glyph("download")} Export CSV</button></div><section class="card bento-card"><div class="table-wrap" tabindex="0" aria-label="Tabel data, gulir untuk melihat kolom selengkapnya"><table><thead><tr><th>ID / Waktu</th><th>SPG</th><th>Outlet</th><th>Cluster</th><th>Qty</th><th>Nilai</th><th>Status</th><th>Bukti / Aksi</th></tr></thead><tbody>${visible.length?visible.map(s=>`<tr><td><strong>${esc(s.saleId)}</strong><br><small>${s.createdAt?new Date(s.createdAt).toLocaleString("id-ID"):""}</small></td><td>${esc(s.spgName||s.username)}</td><td>${esc(s.storeName||"—")}</td><td>${esc(s.tlCode||"—")}</td><td>${number(s.totalQty)}</td><td>${money(s.totalAmount)}</td><td>${statusBadge(s.status)}</td><td><div style="display:flex;gap:6px;flex-wrap:wrap">${s.receiptFileId||s.receiptDataUrl?`<button class="btn btn-light btn-sm" data-action="view-receipt" data-id="${esc(s.saleId)}">Lihat struk</button>`:"—"}${s.status==="TL_CONFIRMED" && (role==="ADMIN"||role==="SUPERADMIN")?`<button class="btn btn-primary btn-sm" data-action="admin-confirm" data-id="${esc(s.saleId)}">Confirm</button>`:""}</div></td></tr>`).join(""):`<tr><td colspan="8">${emptyState("Belum ada transaksi yang masuk.")}</td></tr>`}</tbody></table></div></section>`;
   }
   function productsView() {
     const products = data.products || [];
     const canEdit = ["ADMIN","SUPERADMIN"].includes(session.profile.role);
-    return `<div class="page-head"><div><div class="eyebrow">MASTER DATA</div><h1>Product catalog.</h1><p class="subhead">Katalog SKU hasil ekstraksi workbook Campina.</p></div><span class="soft-badge">${products.length} SKU</span></div>${products.some(p=>Number(p.price||0)===0)?`<div class="offline-banner">Masih ada SKU dengan harga Rp0. Lengkapi master harga untuk mengaktifkan perhitungan omzet yang akurat.</div>`:""}<section class="card"><div class="table-wrap"><table><thead><tr><th>SKU</th><th>Nama produk</th><th>Kemasan</th><th>Segmen</th><th>Harga jual</th><th>Status</th>${canEdit?"<th>Aksi</th>":""}</tr></thead><tbody>${products.map(p=>`<tr><td><strong>${esc(p.sku)}</strong></td><td>${esc(p.name)}</td><td>${esc(p.packaging||"—")}</td><td>${esc(p.segment||"—")}</td><td>${money(p.price)}</td><td>${Number(p.price||0)>0?`<span class="status-badge status-ok">READY</span>`:`<span class="status-badge status-pending">SET PRICE</span>`}</td>${canEdit?`<td><button class="btn btn-light btn-sm" data-action="edit-price" data-sku="${esc(p.sku)}">Atur harga</button></td>`:""}</tr>`).join("")}</tbody></table></div></section>`;
+    return `<div class="page-head bento-dark"><div><div class="eyebrow">MASTER DATA</div><h1>Product catalog.</h1><p class="subhead">Katalog SKU hasil ekstraksi workbook Campina.</p></div><span class="soft-badge">${products.length} SKU</span></div>${products.some(p=>Number(p.price||0)===0)?`<div class="offline-banner">Masih ada SKU dengan harga Rp0. Lengkapi master harga untuk mengaktifkan perhitungan omzet yang akurat.</div>`:""}<section class="card bento-card"><div class="table-wrap" tabindex="0" aria-label="Tabel data, gulir untuk melihat kolom selengkapnya"><table><thead><tr><th>SKU</th><th>Nama produk</th><th>Kemasan</th><th>Segmen</th><th>Harga jual</th><th>Status</th>${canEdit?"<th>Aksi</th>":""}</tr></thead><tbody>${products.map(p=>`<tr><td><strong>${esc(p.sku)}</strong></td><td>${esc(p.name)}</td><td>${esc(p.packaging||"—")}</td><td>${esc(p.segment||"—")}</td><td>${money(p.price)}</td><td>${Number(p.price||0)>0?`<span class="status-badge status-ok">READY</span>`:`<span class="status-badge status-pending">SET PRICE</span>`}</td>${canEdit?`<td><button class="btn btn-light btn-sm" data-action="edit-price" data-sku="${esc(p.sku)}">Atur harga</button></td>`:""}</tr>`).join("")}</tbody></table></div></section>`;
   }
   function usersView() {
-    if (!["ADMIN","SUPERADMIN"].includes(session.profile.role)) return `<div class="card"><div class="empty-state">Menu ini hanya tersedia untuk Admin dan Super Admin.</div></div>`;
+    if (!["ADMIN","SUPERADMIN"].includes(session.profile.role)) return `<div class="card bento-card">${emptyState("Menu ini hanya tersedia untuk Admin dan Super Admin.")}</div>`;
     const users = data.users || [];
-    return `<div class="page-head"><div><div class="eyebrow">ACCESS CONTROL</div><h1>User management.</h1><p class="subhead">Kelola akun, role, dan mapping TL / outlet.</p></div><button class="btn btn-yellow" data-action="new-user">＋ Tambah user</button></div><section class="card"><div class="table-wrap"><table><thead><tr><th>Nama</th><th>Username</th><th>Role</th><th>Cluster</th><th>Status</th></tr></thead><tbody>${users.length?users.map(u=>`<tr><td><strong>${esc(u.name)}</strong></td><td>${esc(u.username)}</td><td>${esc(ROLE_LABEL[u.role]||u.role)}</td><td>${esc(u.teamCode||"—")}</td><td><span class="status-badge ${u.active?"status-ok":"status-reject"}">${u.active?"ACTIVE":"INACTIVE"}</span></td></tr>`).join(""):`<tr><td colspan="5"><div class="empty-state">Akun akan tampil setelah Admin membuat user melalui menu Tambah user.</div></td></tr>`}</tbody></table></div></section>`;
+    return `<div class="page-head bento-dark"><div><div class="eyebrow">ACCESS CONTROL</div><h1>User management.</h1><p class="subhead">Kelola akun, role, dan mapping TL / outlet.</p></div><button class="btn btn-yellow" data-action="new-user">${glyph("plus")} Tambah user</button></div><section class="card bento-card"><div class="table-wrap" tabindex="0" aria-label="Tabel data, gulir untuk melihat kolom selengkapnya"><table><thead><tr><th>Nama</th><th>Username</th><th>Role</th><th>Cluster</th><th>Status</th></tr></thead><tbody>${users.length?users.map(u=>`<tr><td><strong>${esc(u.name)}</strong></td><td>${esc(u.username)}</td><td>${esc(ROLE_LABEL[u.role]||u.role)}</td><td>${esc(u.teamCode||"—")}</td><td><span class="status-badge ${u.active?"status-ok":"status-info"}">${u.active?"ACTIVE":"INACTIVE"}</span></td></tr>`).join(""):`<tr><td colspan="5">${emptyState("Akun akan tampil setelah Admin membuat user melalui menu Tambah user.")}</td></tr>`}</tbody></table></div></section>`;
   }
   function auditView() {
     const rows = data.audit || [];
-    return `<div class="page-head"><div><div class="eyebrow">TRACEABILITY</div><h1>Audit trail.</h1><p class="subhead">Jejak aktivitas login, check-in, transaksi, dan approval.</p></div><span class="soft-badge">Append-only log</span></div><section class="card"><div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Pengguna</th><th>Aksi</th><th>Objek</th><th>Detail</th></tr></thead><tbody>${rows.length?rows.map(a=>`<tr><td>${a.createdAt?new Date(a.createdAt).toLocaleString("id-ID"):"—"}</td><td><strong>${esc(a.username||"—")}</strong></td><td>${esc(a.action||"—")}</td><td>${esc(a.entityId||"—")}</td><td>${esc(a.detail||"—")}</td></tr>`).join(""):`<tr><td colspan="5"><div class="empty-state">Belum ada log yang tersedia di mode ini.</div></td></tr>`}</tbody></table></div></section>`;
+    return `<div class="page-head bento-dark"><div><div class="eyebrow">TRACEABILITY</div><h1>Audit trail.</h1><p class="subhead">Jejak aktivitas login, check-in, transaksi, dan approval.</p></div></div><section class="card bento-card"><div class="table-wrap" tabindex="0" aria-label="Tabel data, gulir untuk melihat kolom selengkapnya"><table><thead><tr><th>Waktu</th><th>Pengguna</th><th>Aksi</th><th>Objek</th><th>Detail</th></tr></thead><tbody>${rows.length?rows.map(a=>`<tr><td>${a.createdAt?new Date(a.createdAt).toLocaleString("id-ID"):"—"}</td><td><strong>${esc(a.username||"—")}</strong></td><td>${esc(a.action||"—")}</td><td>${esc(a.entityId||"—")}</td><td>${esc(a.detail||"—")}</td></tr>`).join(""):`<tr><td colspan="5">${emptyState("Belum ada log yang tersedia di mode ini.")}</td></tr>`}</tbody></table></div></section>`;
   }
   function profileView() {
     const p = session.profile;
-    return `<div class="page-head"><div><div class="eyebrow">ACCOUNT & SECURITY</div><h1>My account.</h1><p class="subhead">Identitas akun dan status sesi operasional.</p></div></div><section class="card" style="max-width:640px"><div class="list-row" style="margin-bottom:18px"><div class="avatar" style="width:52px;height:52px;border-radius:17px">${initials(p.name)}</div><div class="list-info"><b style="font-size:15px">${esc(p.name||p.username)}</b><small>${esc(ROLE_LABEL[p.role]||p.role)}</small></div><span class="status-badge status-ok">ACTIVE</span></div><div class="form-grid"><div class="field"><label>USERNAME</label><input value="${esc(p.username)}" readonly></div><div class="field"><label>ROLE</label><input value="${esc(ROLE_LABEL[p.role]||p.role)}" readonly></div><div class="field"><label>TEAM / CLUSTER</label><input value="${esc(p.teamCode||"—")}" readonly></div><div class="field"><label>SESSION SINCE</label><input value="${session.loggedInAt?new Date(session.loggedInAt).toLocaleString("id-ID"):"—"}" readonly></div></div><button class="btn btn-danger btn-block" style="margin-top:20px" data-action="logout">Keluar dari aplikasi</button></section>`;
+    return `<div class="page-head bento-dark"><div><div class="eyebrow">ACCOUNT & SECURITY</div><h1>My account.</h1><p class="subhead">Identitas akun dan status sesi operasional.</p></div></div><section class="card bento-card" style="max-width:640px"><div class="list-row" style="margin-bottom:18px"><div class="avatar avatar-lg">${initials(p.name)}</div><div class="list-info"><b style="font-size:15px">${esc(p.name||p.username)}</b><small>${esc(ROLE_LABEL[p.role]||p.role)}</small></div><span class="status-badge status-ok">ACTIVE</span></div><div class="form-grid"><div class="field"><label>USERNAME</label><input value="${esc(p.username)}" readonly></div><div class="field"><label>ROLE</label><input value="${esc(ROLE_LABEL[p.role]||p.role)}" readonly></div><div class="field"><label>TEAM / CLUSTER</label><input value="${esc(p.teamCode||"—")}" readonly></div><div class="field"><label>SESSION SINCE</label><input value="${session.loggedInAt?new Date(session.loggedInAt).toLocaleString("id-ID"):"—"}" readonly></div></div><button class="btn btn-danger btn-block" style="margin-top:20px" data-action="logout">Keluar dari aplikasi</button></section>`;
   }
 
   async function getGeo() {
@@ -866,7 +943,7 @@
     });
   }
   function showModal(content) {
-    hideModal(); modalRoot=document.createElement("div");modalRoot.className="modal-backdrop";modalRoot.innerHTML=`<section class="modal">${content}</section>`;document.body.appendChild(modalRoot);
+    hideModal(); modalRoot=document.createElement("div");modalRoot.className="modal-backdrop";modalRoot.innerHTML=`<section class="modal" role="dialog" aria-modal="true" aria-label="Dialog Campina POS"><div class="modal-handle" aria-hidden="true"></div>${content}</section>`;document.body.appendChild(modalRoot);
     modalRoot.addEventListener("click",e=>{if(e.target===modalRoot||e.target.closest("[data-modal-close]"))hideModal();});
   }
   function hideModal(){if(modalRoot)modalRoot.remove();modalRoot=null;}
@@ -874,7 +951,7 @@
     if (!/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) {
       return toast("Format bukti foto tidak valid.", "error");
     }
-    showModal(`<h2>${esc(title)}</h2><p>${esc(subtitle)}</p><img src="${esc(dataUrl)}" alt="${esc(title)}" style="width:100%;max-height:65vh;object-fit:contain;border-radius:13px;background:#f5f8fc"><div class="modal-actions"><button class="btn btn-light" data-modal-close>Tutup</button></div>`);
+    showModal(`<h2>${esc(title)}</h2><p>${esc(subtitle)}</p><img src="${esc(dataUrl)}" alt="${esc(title)}" style="width:100%;max-height:65vh;object-fit:contain;border-radius:13px;background:var(--surface-well)"><div class="modal-actions"><button class="btn btn-light" data-modal-close>Tutup</button></div>`);
   }
 
   async function viewReceipt(saleId) {
