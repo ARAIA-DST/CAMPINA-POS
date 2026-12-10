@@ -19,6 +19,9 @@
     user:'<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/>',
     users:'<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.9M16 3.2a4 4 0 0 1 0 7.6"/><circle cx="9" cy="7" r="4"/>',
     check:'<path d="m5 12 4 4L19 6"/>',
+    search:'<circle cx="11" cy="11" r="7"/><path d="m16 16 4 4"/>',
+    basket:'<path d="m4 12 2 7a1 1 0 0 0 1 .8h10a1 1 0 0 0 1-.8l2-7M3 12h18M7 12l4-7m6 7-4-7"/>',
+    minus:'<path d="M5 12h14"/>',
     plus:'<path d="M12 5v14M5 12h14"/>',
     x:'<path d="m6 6 12 12M18 6 6 18"/>',
     arrow:'<path d="M5 12h14m-7-7 7 7-7 7"/>',
@@ -51,12 +54,12 @@
     { storeId:"ST-004", storeName:"AEON Sentul City", placeName:"AEON Mall Sentul City", address:"Jl. MH. Thamrin, Babakan Madang, Kab. Bogor", city:"Kab. Bogor", province:"Jawa Barat", tlCode:"TL 2", latitude:-6.56698, longitude:106.85787, dateLabel:"24 Des - 1 Jan", workHours:"11.00 - 19.00 (8 jam)", hk:9 }
   ];
   const DEMO_PRODUCTS = [
-    { sku:"CMP-001", name:"Olympia Chocolate & Vanilla", price:0, packaging:"Stick", segment:"Impulse / Retail", active:true },
-    { sku:"CMP-002", name:"Cashew Nut", price:0, packaging:"Stick", segment:"Impulse / Retail", active:true },
-    { sku:"CMP-003", name:"Tropicana Choco Vanilla", price:0, packaging:"Stick", segment:"Impulse / Retail", active:true },
-    { sku:"CMP-004", name:"Tropicana Double Crunch", price:0, packaging:"Stick", segment:"Impulse / Retail", active:true },
-    { sku:"CMP-005", name:"Hula Hula Kacang Hijau", price:0, packaging:"Stick", segment:"Impulse / Retail", active:true },
-    { sku:"CMP-030", name:"Happy Cow Cup", price:0, packaging:"Cup", segment:"Impulse / Retail", active:true }
+    { sku:"CMP-001", name:"Olympia Chocolate & Vanilla", price:0, packaging:"Stick", segment:"Impulse / Retail", sourceUrl:"https://www.campina.co.id/products/olympia-choco-fudge-2", active:true },
+    { sku:"CMP-002", name:"Cashew Nut", price:0, packaging:"Stick", segment:"Impulse / Retail", sourceUrl:"https://www.campina.co.id/products/cashew-nut", active:true },
+    { sku:"CMP-003", name:"Tropicana Choco Vanilla", price:0, packaging:"Stick", segment:"Impulse / Retail", sourceUrl:"https://www.campina.co.id/products/tropicana-choco-vanilla", active:true },
+    { sku:"CMP-004", name:"Tropicana Double Crunch", price:0, packaging:"Stick", segment:"Impulse / Retail", sourceUrl:"https://www.campina.co.id/products/tropicana-double-crunch", active:true },
+    { sku:"CMP-005", name:"Hula Hula Kacang Hijau", price:0, packaging:"Stick", segment:"Impulse / Retail", sourceUrl:"https://www.campina.co.id/products/hula-hula-kacang-hijau", active:true },
+    { sku:"CMP-030", name:"Happy Cow Cup", price:0, packaging:"Cup", segment:"Impulse / Retail", sourceUrl:"https://www.campina.co.id/products/happy-cow-cup", active:true }
   ];
 
   let session = readSession();
@@ -64,7 +67,9 @@
   let data = emptyData();
   let view = "home";
   let installPrompt = null;
-  let saleDraftItems = [{ sku:"", qty:1 }];
+  let saleDraftItems = [];
+  let posCategory = "";
+  let posSearch = "";
   let saleNote = "";
   let pendingSale = null;
   let savingSale = false;
@@ -240,7 +245,9 @@
   }
 
   function resetSaleDraft() {
-    saleDraftItems = [{ sku:"", qty:1 }];
+    saleDraftItems = [];
+    posCategory = "";
+    posSearch = "";
     saleNote = "";
     receiptDataUrl = "";
     pendingSale = null;
@@ -637,41 +644,218 @@
     return `<div class="list">${sales.map(s=>`<div class="list-row"><div class="avatar">${glyph("receipt")}</div><div class="list-info"><b>${esc(s.storeName || s.spgName || s.username || "Transaksi")}</b><small>${esc(s.saleId)} · ${s.createdAt?new Date(s.createdAt).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}):""} · ${number(s.totalQty)} unit</small></div><div class="list-trailing"><b>${money(s.totalAmount)}</b><small>${statusBadge(s.status)}</small></div></div>`).join("")}</div>`;
   }
 
+  function posProducts() {
+    return data.products.filter(product => product.active !== false);
+  }
+
+  function posPhoto(sourceUrl) {
+    try {
+      const url = new URL(sourceUrl);
+      if (!["https:", "http:"].includes(url.protocol) || !["campina.co.id", "www.campina.co.id"].includes(url.hostname)) return "";
+      const slug = url.pathname.match(/^\/(?:(?:id|en)\/)?products\/([a-z0-9-]+)\/?$/i)?.[1]?.toLowerCase();
+      const asset = slug && window.CAMPINA_PRODUCT_MEDIA?.[slug];
+      return /^CMP-\d{3}$/.test(asset || "") ? "assets/products/" + asset + ".webp" : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function posCanAdd(product) {
+    const price = Number(product.price);
+    return isDemo() || (Number.isFinite(price) && price > 0);
+  }
+
   function salesEntryView() {
-    const products = data.products.filter(p => p.active !== false);
+    const products = posProducts();
     const locked = savingSale || Boolean(pendingSale);
     const { qty, amount } = draftTotals();
-    return `<div class="page-head bento-dark"><div><div class="eyebrow">POINT OF SALE</div><h1>Catat penjualan.</h1><p class="subhead">Satu transaksi wajib dilengkapi foto struk pembelian.</p></div><span class="status-badge status-ok">CHECK-IN AKTIF</span></div>
-      <form id="sale-form" class="bento bento-2">
-        <section class="card bento-card"><div class="card-head"><div class="card-title">Detail transaksi</div><span class="icon-well">${glyph("package")}</span></div>
-          <div class="field"><label>OUTLET</label><input value="${esc(data.activeCheckIn?.storeName || "Outlet check-in")}" readonly></div>
-          <div class="field" style="margin-top:12px"><label>TANGGAL & WAKTU</label><input value="${esc(new Date().toLocaleString("id-ID"))}" readonly></div>
-          <div class="card-head" style="margin-top:21px"><div class="card-title">Daftar produk</div><button type="button" class="btn btn-light btn-sm" id="add-product-line" ${locked || saleDraftItems.length >= 100 ? "disabled" : ""}>${glyph("plus")} Tambah SKU</button></div>
-          <div id="product-lines">${productLineMarkup(products, locked)}</div>
-          <div class="row" style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);margin-top:17px;padding-top:15px"><span class="totals-label">Total unit</span><b id="total-qty">${number(qty)}</b></div>
-          <div class="card-note">Estimasi subtotal <strong id="total-amount">${money(amount)}</strong></div>
-          <div class="card-note" style="margin-top:8px">Subtotal mengikuti master harga. Harga final dicatat saat transaksi tersimpan.</div>
-        </section>
-        <section class="card bento-card"><div class="card-head"><div class="card-title">Bukti pembelian</div><span class="icon-well">${glyph("camera")}</span></div>
-          <div class="photo-box" id="receipt-preview">${receiptDataUrl ? `<img src="${esc(receiptDataUrl)}" alt="Foto struk"><b>Bukti struk siap dikirim</b>` : `<div class="photo-ico">${glyph("receipt")}</div><b>Foto struk pembelian</b><small>Pastikan nominal dan detail transaksi terbaca.</small>`}
+    const categories = [...new Set(products.map(p => p.packaging).filter(Boolean))];
+    return `<div class="page-head bento-dark pos-heading">
+      <div><div class="eyebrow">POINT OF SALE</div><h1>Catat penjualan</h1><p class="subhead">${glyph("pin")} ${esc(data.activeCheckIn?.storeName || "Outlet check-in")}</p></div>
+      <span class="status-badge status-ok">Check-in aktif</span>
+    </div>
+    <form id="sale-form" class="pos-layout">
+      <section class="card bento-card pos-menu" id="pos-menu" aria-labelledby="pos-menu-title">
+        <div class="pos-section-head">
+          <div><h2 id="pos-menu-title" tabindex="-1">Menu produk</h2><p>Tap kartu untuk menambah 1 unit.</p></div>
+          <span class="pos-result" id="pos-result">${number(products.length)} produk</span>
+        </div>
+        <label class="pos-search" for="pos-search">${glyph("search")}<input id="pos-search" type="search" value="${esc(posSearch)}" placeholder="Cari nama produk atau SKU" autocomplete="off" aria-label="Cari nama produk atau SKU"></label>
+        <div class="pos-filters" id="pos-filters" role="group" aria-label="Filter jenis kemasan">
+          ${["", ...categories].map(category => `<button type="button" class="pos-filter" data-pos-category="${esc(category)}" aria-pressed="${posCategory === category}">${esc(category || "Semua")}</button>`).join("")}
+        </div>
+        <div class="pos-grid" id="pos-product-grid">${posProductTiles(products, locked)}</div>
+      </section>
+      <section class="card bento-card pos-cart" id="pos-cart" aria-labelledby="pos-cart-title">
+        <div class="pos-section-head">
+          <div><h2 id="pos-cart-title" tabindex="-1">Keranjang</h2><p>${esc(data.activeCheckIn?.storeName || "Outlet check-in")}</p></div>
+          <span class="pos-cart-count"><b id="total-qty">${number(qty)}</b> unit</span>
+        </div>
+        <div id="product-lines" class="pos-cart-lines">${posCartLines(locked)}</div>
+        <div class="pos-totals"><div><span>Estimasi subtotal</span><small>Harga final mengikuti master harga.</small></div><strong id="total-amount">${money(amount)}</strong></div>
+        <div class="pos-evidence">
+          <h3>Bukti pembelian</h3>
+          <div class="photo-box" id="receipt-preview">${receiptDataUrl ? `<img src="${esc(receiptDataUrl)}" alt="Foto struk"><b>Bukti struk siap dikirim</b>` : `<div class="photo-ico">${glyph("receipt")}</div><b>Foto struk wajib diunggah</b><small>Pastikan nominal dan detail terbaca.</small>`}
             ${readingReceipt ? "<small>Memproses foto…</small>" : ""}
-            ${locked ? "" : `<label class="btn btn-light btn-sm">${receiptDataUrl ? "Ganti foto" : "Ambil / pilih foto"}<input id="receipt-file" type="file" accept="image/*" capture="environment" hidden></label>`}</div>
-          <div class="field" style="margin-top:15px"><label for="sale-note">CATATAN (OPSIONAL)</label><textarea id="sale-note" rows="3" maxlength="500" ${locked ? "disabled" : ""} placeholder="Contoh: transaksi promo bundling / catatan outlet">${esc(saleNote)}</textarea></div>
-          <div style="margin-top:18px"><button class="btn btn-primary btn-block" id="save-sale" type="submit" ${savingSale || readingReceipt || checkingOut ? "disabled" : ""}>${savingSale ? "Mengirim transaksi…" : pendingSale ? "Coba kirim ulang" : "Kirim transaksi untuk approval"}</button></div>
-          ${pendingSale && !savingSale ? `<p class="card-note" role="status">Status pengiriman belum pasti. Kirim ulang draft yang sama untuk memeriksa hasil tanpa membuat duplikat.</p>` : ""}
-          <p class="card-note" style="margin:10px 0 0">Omzet masuk rekap tervalidasi setelah dikonfirmasi TL.</p>
-        </section>
-      </form>`;
+            ${locked ? "" : `<label class="btn btn-light btn-sm">${receiptDataUrl ? "Ganti foto" : "Ambil / pilih foto"}<input id="receipt-file" type="file" accept="image/*" capture="environment" hidden></label>`}
+          </div>
+        </div>
+        <div class="field pos-note"><label for="sale-note">Catatan (opsional)</label><textarea id="sale-note" rows="2" maxlength="500" ${locked ? "disabled" : ""} placeholder="Catatan transaksi">${esc(saleNote)}</textarea></div>
+        <button class="btn btn-primary btn-block" id="save-sale" type="submit" ${savingSale || readingReceipt || checkingOut || !qty ? "disabled" : ""}>${savingSale ? "Mengirim transaksi…" : pendingSale ? "Coba kirim ulang" : "Kirim transaksi untuk approval"}</button>
+        ${pendingSale && !savingSale ? `<p class="card-note" role="status">Status pengiriman belum pasti. Coba kirim ulang draft yang sama.</p>` : ""}
+        <button type="button" class="btn btn-light btn-block pos-menu-return" id="pos-menu-return">Kembali ke menu</button>
+      </section>
+      <div class="pos-cart-dock" id="pos-cart-dock" ${qty ? "" : "hidden"}>
+        <button type="button" id="pos-cart-jump" class="btn btn-primary btn-block" aria-controls="pos-cart">
+          <span>${glyph("basket")} <strong id="pos-dock-qty">${number(qty)}</strong> unit</span>
+          <span id="pos-dock-amount">${money(amount)}</span>
+          ${glyph("arrow")}
+        </button>
+      </div>
+      <div class="pos-sr-only" id="pos-feedback" role="status" aria-live="polite"></div>
+    </form>`;
   }
-  function productLineMarkup(products, locked) {
-    return saleDraftItems.map((item, index) => {
-      const options = products.map(p => {
-        const priced = Number(p.price) > 0;
-        const label = priced ? money(p.price) : "harga belum diatur";
-        return `<option value="${esc(p.sku)}" ${p.sku === item.sku ? "selected" : ""} ${!priced && !isDemo() ? "disabled" : ""}>${esc(p.sku)} · ${esc(p.name)} — ${label}</option>`;
-      }).join("");
-      return `<div class="product-line"><select class="product-select" aria-label="Produk ${index + 1}" data-index="${index}" required ${locked ? "disabled" : ""}><option value="">Pilih SKU</option>${options}</select><input class="qty-input" data-index="${index}" type="number" min="1" max="9999" value="${esc(item.qty)}" aria-label="Jumlah produk ${index + 1}" required ${locked ? "disabled" : ""}><button type="button" class="remove-line" aria-label="Hapus produk ${index + 1}" data-remove-line="${index}" ${locked || saleDraftItems.length === 1 ? "disabled" : ""}>${glyph("x")}</button></div>`;
+
+  function posProductTiles(products, locked) {
+    const search = posSearch.trim().toLowerCase();
+    const visible = products.filter(p => (!posCategory || p.packaging === posCategory) &&
+      (!search || [p.name, p.sku, p.series, p.flavor].some(value => String(value || "").toLowerCase().includes(search))));
+    if (!visible.length) return emptyState("Tidak ada produk yang cocok.", "search");
+    const quantities = new Map(saleDraftItems.map(item => [item.sku, item.qty]));
+    return visible.map((p, index) => {
+      const quantity = quantities.get(p.sku) || 0;
+      const image = posPhoto(p.sourceUrl);
+      const canOrder = posCanAdd(p);
+      return `<button type="button" class="pos-tile ${quantity ? "is-ordered" : ""}" data-pos-product="${esc(p.sku)}"
+          aria-label="${esc(canOrder ? "Tambah " + p.name : p.name + ", harga belum diatur")}" ${locked || !canOrder ? "disabled" : ""}>
+          <span class="pos-art">
+            <span class="pos-photo-fallback" ${image ? "hidden" : ""} aria-hidden="true">${glyph("package")}</span>
+            ${image ? `<img class="pos-product-photo" src="${image}" alt="" ${index >= 8 ? 'loading="lazy"' : ""} decoding="async">` : ""}
+            <span class="pos-quantity-badge" aria-hidden="true" ${quantity ? "" : "hidden"}>${number(quantity)}</span>
+          </span>
+          <span class="pos-tile-details">
+            <span class="pos-tile-sku">${esc(p.sku)}${p.packaging ? " · " + esc(p.packaging) : ""}</span>
+            <span class="pos-tile-name">${esc(p.name)}</span>
+            <span class="pos-tile-bottom"><span>${Number(p.price) > 0 ? money(p.price) : "Harga belum diatur"}</span><span class="pos-add-icon">${glyph("plus")}</span></span>
+          </span>
+        </button>`;
     }).join("");
+  }
+
+  function posCartLines(locked) {
+    if (!saleDraftItems.length) return emptyState("Keranjang kosong.", "basket");
+    const products = new Map(data.products.map(product => [product.sku, product]));
+    return saleDraftItems.map(item => {
+      const product = products.get(item.sku);
+      const label = product?.name || item.sku;
+      return `<div class="pos-cart-line">
+        <div class="pos-line-info"><strong>${esc(label)}</strong><small>${esc(item.sku)} · ${money(product?.price)}</small></div>
+        <div class="pos-stepper" role="group" aria-label="${esc("Jumlah " + label)}">
+          <button type="button" data-pos-step="-1" data-pos-sku="${esc(item.sku)}" aria-label="${esc("Kurangi " + label)}" ${locked ? "disabled" : ""}>${glyph("minus")}</button>
+          <input class="qty-input" type="number" min="1" max="9999" inputmode="numeric" value="${item.qty}" data-pos-qty="${esc(item.sku)}" aria-label="${esc("Jumlah " + label)}" ${locked ? "disabled" : ""}>
+          <button type="button" data-pos-step="1" data-pos-sku="${esc(item.sku)}" aria-label="${esc("Tambah satu " + label)}" ${locked ? "disabled" : ""}>${glyph("plus")}</button>
+        </div>
+      </div>`;
+    }).join("");
+  }
+
+  function changePosQuantity(sku, qty) {
+    if (savingSale || pendingSale || checkingOut) return false;
+    const item = saleDraftItems.find(entry => entry.sku === sku);
+    const previous = item?.qty || 0;
+    if (qty === previous) return false;
+    if (!Number.isInteger(qty) || qty < 0 || qty > 9999) {
+      toast("Jumlah per produk harus antara 1 dan 9.999.", "error");
+      return false;
+    }
+    const product = data.products.find(entry => entry.sku === sku);
+    if (qty > previous && (!product || product.active === false || !posCanAdd(product))) return false;
+    if (draftTotals().qty - previous + qty > 10000 || (!item && saleDraftItems.length >= 100)) {
+      toast("Maksimal 100 SKU dan 10.000 unit per transaksi.", "error");
+      return false;
+    }
+
+    if (!qty) saleDraftItems = saleDraftItems.filter(entry => entry !== item);
+    else if (item) item.qty = qty;
+    else saleDraftItems.push({ sku, qty });
+
+    if (!item || !qty) {
+      const restoreFocus = $("#product-lines").contains(document.activeElement);
+      $("#product-lines").innerHTML = posCartLines(false);
+      if (restoreFocus) ($("#product-lines [data-pos-step]") || $("#pos-cart-title")).focus({ preventScroll:true });
+    } else {
+      const field = $$("[data-pos-qty]").find(input => input.dataset.posQty === sku);
+      if (field) field.value = qty;
+    }
+
+    const tile = $$("[data-pos-product]").find(button => button.dataset.posProduct === sku);
+    if (tile) {
+      const badge = $(".pos-quantity-badge", tile);
+      tile.classList.toggle("is-ordered", qty > 0);
+      badge.hidden = !qty;
+      badge.textContent = number(qty);
+      if (qty > previous && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        badge.animate?.([{ transform:"scale(.78)" }, { transform:"scale(1.1)", offset:.55 }, { transform:"scale(1)" }], 195);
+      }
+    }
+    if (qty > previous && typeof navigator.vibrate === "function") {
+      navigator.vibrate(12);
+    }
+    $("#pos-feedback").textContent = (product?.name || sku) + (qty ? ", " + number(qty) + " unit di keranjang." : " dihapus dari keranjang.");
+    updateDraftTotals();
+    return true;
+  }
+
+  function bindPointOfSale(form) {
+    const filterMenu = () => {
+      $("#pos-product-grid").innerHTML = posProductTiles(posProducts(), savingSale || Boolean(pendingSale));
+      $("#pos-result").textContent = number($("#pos-product-grid").querySelectorAll("[data-pos-product]").length) + " produk";
+    };
+    $("#pos-search").addEventListener("input", event => {
+      posSearch = event.target.value;
+      filterMenu();
+    });
+    form.addEventListener("keydown", event => {
+      if (event.key === "Enter" && event.target.matches("#pos-search, [data-pos-qty]")) {
+        event.preventDefault();
+        if (event.target.matches("[data-pos-qty]")) event.target.blur();
+      }
+    });
+    form.addEventListener("change", event => {
+      const input = event.target;
+      if (!input.matches("[data-pos-qty]")) return;
+      const previous = saleDraftItems.find(item => item.sku === input.dataset.posQty)?.qty || 1;
+      const qty = Number(input.value);
+      if (qty < 1 || !changePosQuantity(input.dataset.posQty, qty)) input.value = previous;
+    });
+    form.addEventListener("click", event => {
+      const button = event.target.closest("button");
+      if (!button || button.disabled) return;
+      const { posCategory:category, posProduct:sku, posStep:step, posSku:cartSku } = button.dataset;
+      if (category !== undefined) {
+        posCategory = category;
+        $$("#pos-filters button").forEach(filter => filter.setAttribute("aria-pressed", String(filter === button)));
+        filterMenu();
+      } else if (sku || cartSku) {
+        const selectedSku = sku || cartSku;
+        const quantity = saleDraftItems.find(item => item.sku === selectedSku)?.qty || 0;
+        changePosQuantity(selectedSku, quantity + (sku ? 1 : Number(step)));
+      } else if (button.id === "pos-cart-jump") {
+        $("#pos-cart").scrollIntoView({ block:"start" });
+        $("#pos-cart-title").focus({ preventScroll:true });
+      } else if (button.id === "pos-menu-return") {
+        $("#pos-menu").scrollIntoView({ block:"start" });
+        $("#pos-menu-title").focus({ preventScroll:true });
+      }
+    });
+    form.addEventListener("error", event => {
+      if (!event.target.matches(".pos-product-photo")) return;
+      event.target.hidden = true;
+      $(".pos-photo-fallback", event.target.parentElement).hidden = false;
+    }, true);
+    $("#sale-note").addEventListener("input", event => { saleNote = event.target.value; });
+    form.addEventListener("submit", submitSale);
+    $("#pos-result").textContent = number($("#pos-product-grid").querySelectorAll("[data-pos-product]").length) + " produk";
   }
 
   function draftTotals() {
@@ -856,6 +1040,7 @@
     let payload = pendingSale;
     if (!payload) {
       const items = saleDraftItems.map(item => ({ sku:item.sku, qty:Number(item.qty) }));
+      if (!items.length) return toast("Tambahkan produk ke keranjang.", "error");
       if (items.some(item => !item.sku || !Number.isInteger(item.qty) || item.qty <= 0 || item.qty > 9999)) {
         return toast("Pilih SKU dan isi jumlah 1–9.999 di setiap baris.", "error");
       }
@@ -1028,25 +1213,8 @@
     $("#selfie-file")?.addEventListener("change", event => selectPhoto(event, "selfie"));
     $("#receipt-file")?.addEventListener("change", event => selectPhoto(event, "receipt"));
     $("#submit-checkin")?.addEventListener("click", submitCheckin);
-    $("#add-product-line")?.addEventListener("click", () => {
-      saleDraftItems.push({ sku:"", qty:1 });
-      render();
-      $$(".product-select").at(-1)?.focus();
-    });
-    $$(".product-select").forEach(el => el.addEventListener("change", () => {
-      saleDraftItems[Number(el.dataset.index)].sku = el.value;
-      updateDraftTotals();
-    }));
-    $$(".qty-input").forEach(el => el.addEventListener("input", () => {
-      saleDraftItems[Number(el.dataset.index)].qty = el.value;
-      updateDraftTotals();
-    }));
-    $$("[data-remove-line]").forEach(el => el.addEventListener("click", () => {
-      saleDraftItems.splice(Number(el.dataset.removeLine), 1);
-      render();
-    }));
-    $("#sale-note")?.addEventListener("input", event => { saleNote = event.target.value; });
-    $("#sale-form")?.addEventListener("submit", submitSale);
+    const saleForm = $("#sale-form");
+    if (saleForm) bindPointOfSale(saleForm);
   }
 
   async function selectPhoto(event, kind) {
@@ -1084,6 +1252,10 @@
     const { qty, amount } = draftTotals();
     $("#total-qty").textContent = number(qty);
     $("#total-amount").textContent = money(amount);
+    $("#pos-dock-qty").textContent = number(qty);
+    $("#pos-dock-amount").textContent = money(amount);
+    $("#pos-cart-dock").hidden = !qty;
+    $("#save-sale").disabled = !qty || savingSale || readingReceipt || checkingOut;
   }
 
   async function handleAction(button) {
