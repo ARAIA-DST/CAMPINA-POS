@@ -237,3 +237,12 @@ td strong { color:var(--navy); }
 }
 @media (max-width:380px) { .main { padding-left:11px;padding-right:11px; } .bento-4 { gap:8px; } .metric-card { padding:12px; } .metric-value { font-size:20px; } }
 @media (prefers-reduced-motion: reduce) { *,*::before,*::after { scroll-behavior:auto!important; animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; } }
+
+.mobile-logout { display: none; }
+@media (max-width: 760px) {
+  .mobile-logout { display: inline-flex; }
+}
+
+.tl-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#live-presence-scroll { max-height: 25rem; }
+#live-presence-scroll th { position: sticky; top: 0; }

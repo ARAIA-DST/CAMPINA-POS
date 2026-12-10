@@ -7,7 +7,7 @@
   const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
   const money = value => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(Number(value || 0));
   const number = value => new Intl.NumberFormat("id-ID").format(Number(value || 0));
-  const initials = value => String(value || "U").split(/\s+/).slice(0,2).map(x => x[0] || "").join("").toUpperCase();
+  const initials = value => esc(String(value || "U").split(/\s+/).slice(0,2).map(x => x[0] || "").join("").toUpperCase());
   const todayLabel = () => new Intl.DateTimeFormat("id-ID", { weekday:"long", day:"numeric", month:"long", year:"numeric" }).format(new Date());
   const ROLE_LABEL = { SPG:"Sales Promoter", TL:"Team Leader", ADMIN:"Admin", SUPERADMIN:"Super Admin", CLIENT:"Client" };
   const DEMO_USERS = [
@@ -33,10 +33,23 @@
   ];
 
   let session = readSession();
-  let data = { stores:[], products:[], sales:[], team:[], audit:[], liveCheckIns:[], dashboard:null, activeCheckIn:null, profile:null };
+  const emptyData = () => ({ stores:[], products:[], sales:[], team:[], users:[], audit:[], liveCheckIns:[], dashboard:null, activeCheckIn:null, profile:null });
+  let data = emptyData();
   let view = "home";
   let installPrompt = null;
-  let saleDraftItems = [{ sku:"CMP-001", qty:1 }];
+  let saleDraftItems = [{ sku:"", qty:1 }];
+  let saleNote = "";
+  let pendingSale = null;
+  let savingSale = false;
+  let readingReceipt = false;
+  let checkinStoreId = "";
+  let checkingIn = false;
+  let checkingOut = false;
+  let readingSelfie = false;
+  let locating = false;
+  let refreshSequence = 0;
+  let refreshCount = 0;
+  let syncError = false;
   let receiptDataUrl = "";
   let selfieDataUrl = "";
   let geo = null;
@@ -81,20 +94,46 @@
   }
   async function api(action, payload = {}, auth = true) {
     if (!CFG.apiUrl) throw new Error("URL Google Apps Script belum diatur di config.js.");
+    const requestSession = session;
     const body = { action, ...payload };
-    if (auth && session?.token) body.token = session.token;
-    const response = await fetch(CFG.apiUrl, {
-      method:"POST",
-      headers:{ "Content-Type":"text/plain;charset=utf-8" },
-      body:JSON.stringify(body),
-      redirect:"follow",
-      cache:"no-store"
-    });
-    if (!response.ok) throw new Error(`Server merespons ${response.status}.`);
-    const result = await response.json();
-    if (!result.ok) throw new Error(result.message || "Permintaan tidak berhasil.");
+    if (auth && requestSession?.token) body.token = requestSession.token;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 40000);
+    let result;
+    try {
+      const response = await fetch(CFG.apiUrl, {
+        method:"POST",
+        headers:{ "Content-Type":"text/plain;charset=utf-8" },
+        body:JSON.stringify(body),
+        redirect:"follow",
+        cache:"no-store",
+        signal:controller.signal
+      });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      result = await response.json();
+    } catch {
+      const error = new Error("Server belum dapat dihubungi. Periksa koneksi lalu coba kembali.");
+      error.code = "NETWORK";
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (auth && session !== requestSession) {
+      const error = new Error("Sesi telah berganti.");
+      error.code = "SESSION_CHANGED";
+      throw error;
+    }
+    if (!result.ok) {
+      const error = new Error(result.message || "Permintaan tidak berhasil.");
+      error.code = result.code || "REQUEST_FAILED";
+      if (auth && action !== "logout" && (error.code === "SESSION_EXPIRED" || (!result.code && /^Sesi .+login kembali/i.test(error.message)))) {
+        clearSession();
+      }
+      throw error;
+    }
     return result.data;
   }
+
   function demoState() {
     const raw = localStorage.getItem("campina_pos_demo_state");
     if (raw) { try { return JSON.parse(raw); } catch {} }
@@ -158,24 +197,55 @@
       startPolling();
       toast(`Selamat datang, ${auth.profile.name || auth.profile.username}.`, "success");
     } catch (error) {
+      if (session) clearSession();
       toast(error.message || "Login gagal.", "error");
       button.disabled = false; button.innerHTML = 'Masuk ke Campina POS <span>↗</span>';
     }
   }
 
-  async function logout() {
-    try { if (!isDemo() && session?.token) await api("logout", {}); } catch {}
-    stopPolling(); saveSession(null); data = { stores:[], products:[], sales:[], team:[], audit:[], dashboard:null, activeCheckIn:null, profile:null };
-    view = "home"; loginScreen();
+  function resetSaleDraft() {
+    saleDraftItems = [{ sku:"", qty:1 }];
+    saleNote = "";
+    receiptDataUrl = "";
+    pendingSale = null;
+    savingSale = false;
+    readingReceipt = false;
+  }
+
+  function clearSession() {
+    stopPolling();
+    saveSession(null);
+    refreshSequence++;
+    data = emptyData();
+    resetSaleDraft();
+    checkinStoreId = "";
+    selfieDataUrl = "";
+    geo = null;
+    checkingIn = checkingOut = readingSelfie = locating = false;
+    lastRefresh = null;
+    syncError = false;
+    view = "home";
+    hideModal();
+    loginScreen();
+  }
+
+  function logout() {
+    if (!isDemo() && session?.token) api("logout").catch(() => {});
+    clearSession();
   }
 
   async function refreshData(first = false) {
     if (!session) return;
+    const requestSession = session;
+    const sequence = ++refreshSequence;
+    const previousCheckIn = data.activeCheckIn?.checkInId;
+    refreshCount++;
     try {
       if (isDemo()) {
         const profile = session.profile;
         const state = demoState();
         const catalog = await loadDemoCatalog();
+        if (sequence !== refreshSequence || requestSession !== session) return;
         data.profile = profile;
         data.stores = catalog.stores.filter(s => profile.role === "TL" ? s.tlCode === profile.teamCode : (profile.role === "SPG" ? (profile.assignedStoreIds || []).includes(s.storeId) : true));
         if (!data.stores.length && profile.role === "TL") data.stores = catalog.stores.filter(s => s.tlCode === profile.teamCode);
@@ -188,30 +258,45 @@
         if (!data.users?.length) data.users = DEMO_USERS.map(u=>({ username:u.username, name:u.name, role:u.role, teamCode:u.teamCode||"", active:true }));
         data.dashboard = makeDemoDashboard(state);
       } else {
-        const result = await api("bootstrap", {});
-        data = { ...data, ...result };
+        const result = await api("bootstrap");
+        if (sequence !== refreshSequence || requestSession !== session) return;
+        requestSession.profile = result.profile;
+        data = { ...emptyData(), ...result };
       }
       lastRefresh = new Date();
-      if (!first && ["home","team","approvals","transactions","audit"].includes(view) && !modalRoot) updateMainView();
-    } catch (error) {
-      if (/sesi|session|token|login/i.test(error.message || "")) {
-        toast("Sesi berakhir. Silakan login kembali.", "error");
-        return logout();
+      syncError = false;
+      if (previousCheckIn && previousCheckIn !== data.activeCheckIn?.checkInId && !savingSale && !pendingSale) {
+        resetSaleDraft();
+        view = "home";
       }
+      if (!first && !modalRoot && (!document.activeElement?.closest("#view-root") || (previousCheckIn && !data.activeCheckIn)) &&
+          (pollableView() || previousCheckIn !== data.activeCheckIn?.checkInId)) render();
+      updateSyncStatus();
+    } catch (error) {
       if (first) throw error;
-      console.warn("Background refresh failed", error);
+      if (requestSession === session && sequence === refreshSequence) {
+        syncError = true;
+        updateSyncStatus();
+      }
+    } finally {
+      refreshCount--;
     }
   }
+
   function makeDemoDashboard(state) {
     const sales = state.sales || [];
-    const totalQty = sales.reduce((sum,x) => sum + Number(x.totalQty || 0),0);
-    const totalAmount = sales.reduce((sum,x) => sum + Number(x.totalAmount || 0),0);
+
     const activeSpg = Object.keys(state.activeCheckIns || {}).filter(username=>DEMO_USERS.some(u=>u.username===username && u.role==="SPG")).length;
     const totalSpg = DEMO_USERS.filter(u=>u.role==="SPG").length;
     const confirmed = sales.filter(s=>s.status==="TL_CONFIRMED"||s.status==="ADMIN_CONFIRMED");
+    const totalQty = confirmed.reduce((sum, x) => sum + Number(x.totalQty || 0), 0);
+    const totalAmount = confirmed.reduce((sum, x) => sum + Number(x.totalAmount || 0), 0);
+    const finalAmount = confirmed.filter(s => s.status === "ADMIN_CONFIRMED").reduce((sum, x) => sum + Number(x.totalAmount || 0), 0);
+    const clusterQty = {};
     const spgMap = {};
     const productMap = {};
     confirmed.forEach(s=>{
+      clusterQty[s.tlCode] = (clusterQty[s.tlCode] || 0) + Number(s.totalQty || 0);
       const key=s.username;
       if(!spgMap[key])spgMap[key]={username:key,name:s.spgName||key,transactions:0,totalQty:0,totalAmount:0};
       spgMap[key].transactions++;spgMap[key].totalQty+=Number(s.totalQty||0);spgMap[key].totalAmount+=Number(s.totalAmount||0);
@@ -221,7 +306,7 @@
         productMap[item.sku].qty+=Number(item.qty||0);productMap[item.sku].amount+=Number(item.qty||0)*Number(p?.price||0);
       });
     });
-    return { transactions:sales.length, totalQty, totalAmount, outletCount:80, activeSpg, totalSpg, pending:sales.filter(s=>s.status==="PENDING_TL").length, confirmed:sales.filter(s=>s.status==="TL_CONFIRMED").length, adminConfirmed:sales.filter(s=>s.status==="ADMIN_CONFIRMED").length, rejected:sales.filter(s=>s.status==="TL_REJECTED").length, priceMissing:(data.products||[]).filter(p=>Number(p.price||0)<=0).length, topSpg:Object.values(spgMap).sort((a,b)=>b.totalQty-a.totalQty).slice(0,10), topProducts:Object.values(productMap).sort((a,b)=>b.qty-a.qty).slice(0,10) };
+    return { transactions:sales.length, totalQty, totalAmount, clusterQty, finalAmount, outletCount:data.stores.length, activeSpg, totalSpg, pending:sales.filter(s=>s.status==="PENDING_TL").length, confirmed:sales.filter(s=>s.status==="TL_CONFIRMED").length, adminConfirmed:sales.filter(s=>s.status==="ADMIN_CONFIRMED").length, rejected:sales.filter(s=>s.status==="TL_REJECTED").length, priceMissing:(data.products||[]).filter(p=>Number(p.price||0)<=0).length, topSpg:Object.values(spgMap).sort((a,b)=>b.totalQty-a.totalQty).slice(0,10), topProducts:Object.values(productMap).sort((a,b)=>b.qty-a.qty).slice(0,10) };
   }
 
   function isToday(value) {
@@ -229,12 +314,39 @@
     const d = new Date(value), now = new Date();
     return d.getFullYear()===now.getFullYear() && d.getMonth()===now.getMonth() && d.getDate()===now.getDate();
   }
+  function pollableView() {
+    return ["home", "team", "approvals", "transactions", "audit", "history"].includes(view);
+  }
+
+  function poll() {
+    if (!session || refreshCount || document.hidden || !navigator.onLine || modalRoot || savingSale || checkingIn || checkingOut) return;
+    if (["SPG", "TL"].includes(session.profile.role) && !data.activeCheckIn && !syncError) return;
+    if (pollableView()) refreshData();
+  }
+
   function startPolling() {
     stopPolling();
-    if (!session || ((session.profile.role === "SPG" || session.profile.role === "TL") && !data.activeCheckIn)) return;
-    pollTimer = setInterval(() => { if (session && navigator.onLine) refreshData(false); }, Math.max(5000, Number(CFG.dashboardPollMs || 10000)));
+    if (!session) return;
+    const interval = Number(CFG.dashboardPollMs);
+    pollTimer = setInterval(poll, Number.isFinite(interval) && interval > 0 ? Math.max(5000, interval) : 10000);
   }
+
   function stopPolling() { if (pollTimer) clearInterval(pollTimer); pollTimer = null; }
+
+  function syncLabel() {
+    if (!navigator.onLine) return "OFFLINE";
+    if (syncError) return "SYNC TERTUNDA";
+    return lastRefresh ? "SYNC AKTIF" : "MENUNGGU SYNC";
+  }
+
+  function updateSyncStatus() {
+    const pill = $("#sync-label");
+    if (pill) pill.textContent = syncLabel();
+    const timestamp = $("#last-sync");
+    if (timestamp) timestamp.textContent = lastRefresh ? lastRefresh.toLocaleTimeString("id-ID", { hour:"2-digit", minute:"2-digit" }) : "—";
+    const banner = $("#connection-banner");
+    if (banner) banner.hidden = navigator.onLine;
+  }
 
   function navForRole(role) {
     if (role === "CLIENT") return [
@@ -268,11 +380,11 @@
         </div>
       </aside>
       <main class="main">
-        <header class="topbar"><div><div class="mobile-brand"><img src="assets/icons/icon-192.png" alt=""><b>Campina POS</b></div><div class="breadcrumb">${esc(ROLE_LABEL[profile.role] || profile.role)} / ${esc(CFG.eventName || "Nataru 2026")}</div><div class="top-title">${pageTitle()}</div></div><div class="top-actions"><div class="live-pill"><span class="live-dot"></span><span>${navigator.onLine ? "SYNC AKTIF" : "OFFLINE"}</span></div><div class="top-avatar"><div class="avatar">${userInitial}</div><small>${esc(profile.name || profile.username)}</small></div></div></header>
+        <header class="topbar"><div><div class="mobile-brand"><img src="assets/icons/icon-192.png" alt=""><b>Campina POS</b></div><div class="breadcrumb">${esc(ROLE_LABEL[profile.role] || profile.role)} / ${esc(CFG.eventName || "Nataru 2026")}</div><div class="top-title">${pageTitle()}</div></div><div class="top-actions"><div class="live-pill"><span class="live-dot"></span><span id="sync-label">${syncLabel()}</span></div><div class="top-avatar"><div class="avatar">${userInitial}</div><small>${esc(profile.name || profile.username)}</small></div><button class="btn btn-light btn-sm mobile-logout" data-action="logout">Keluar</button></div></header>
         ${isDemo() ? `<div class="offline-banner"><strong>DEMO MODE</strong> — data tersimpan lokal di browser ini dan tidak dikirim ke Google Sheets / Drive. Hubungkan Apps Script dan matikan demoMode sebelum operasional.</div>` : ""}
-        ${!navigator.onLine ? `<div class="offline-banner">Koneksi terputus. Data belum dapat dikirim ke server. Periksa jaringan sebelum menyelesaikan transaksi.</div>` : ""}
+        <div class="offline-banner" id="connection-banner" ${navigator.onLine ? "hidden" : ""}>Koneksi terputus. Periksa jaringan sebelum mengirim transaksi.</div>
         <div id="view-root">${content}</div>
-        <div class="footer-note">Campina POS · Activity records are retained for audit · Last sync ${lastRefresh ? lastRefresh.toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}) : "—"}</div>
+        <div class="footer-note">Campina POS · Activity records are retained for audit · Last sync <span id="last-sync">${lastRefresh ? lastRefresh.toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}) : "—"}</span></div>
       </main>
       ${nav.length ? `<nav class="mobile-nav">${navHtml}</nav>` : ""}
     </div>`;
@@ -285,24 +397,19 @@
   function render() {
     if (!session) return loginScreen();
     const role = session.profile.role;
-    if ((role === "SPG" || role === "TL") && !data.activeCheckIn) {
-      $("#app").innerHTML = appShell(checkinGate());
-      bindAppEvents();
-      return;
-    }
-    $("#app").innerHTML = appShell(viewContent());
-    bindAppEvents();
-  }
-  function updateMainView() {
-    if (!session) return;
-    const role = session.profile.role;
-    if ((role === "SPG" || role === "TL") && !data.activeCheckIn) {
-      $("#app").innerHTML = appShell(checkinGate());
-    } else {
-      $("#app").innerHTML = appShell(viewContent());
+    const fieldLocked = ["SPG", "TL"].includes(role) && !data.activeCheckIn;
+    const previousPresence = $("#live-presence-scroll");
+    const scrollTop = previousPresence?.scrollTop || 0;
+    const scrollLeft = previousPresence?.scrollLeft || 0;
+    $("#app").innerHTML = appShell(fieldLocked ? checkinGate() : viewContent());
+    const presence = $("#live-presence-scroll");
+    if (presence) {
+      presence.scrollTop = scrollTop;
+      presence.scrollLeft = scrollLeft;
     }
     bindAppEvents();
   }
+
   function viewContent() {
     switch(view) {
       case "sale": return salesEntryView();
@@ -321,18 +428,18 @@
   function checkinGate() {
     const profile = session.profile;
     const stores = data.stores || [];
-    const options = stores.map(s => `<option value="${esc(s.storeId)}">${esc(s.storeName)} — ${esc(s.city || "")}</option>`).join("");
+    const options = stores.map(s => `<option value="${esc(s.storeId)}" ${s.storeId === checkinStoreId ? "selected" : ""}>${esc(s.storeName)} — ${esc(s.city || "")}</option>`).join("");
     const isTL = profile.role === "TL";
     return `<div class="checkin-hero"><div class="checkin-top"><div class="eyebrow">FIELD ACCESS CONTROL</div><h1>Mulai aktivitas<br>di outlet, ${esc((profile.name||profile.username).split(" ")[0])}.</h1><p>Untuk keamanan data dan validasi kehadiran, check-in wajib dilakukan sebelum membuka menu operasional.</p></div>
       <div class="card checkin-body">
-        <div class="field"><label>${isTL ? "PILIH OUTLET KUNJUNGAN" : "OUTLET PENUGASAN"}</label><select id="checkin-store">${options || `<option value="">Tidak ada outlet yang ditugaskan</option>`}</select><small>${isTL ? "TL dapat memilih outlet di dalam cluster yang menjadi tanggung jawabnya." : "Outlet diambil dari daftar penugasan pada master data."}</small></div>
+        <div class="field"><label for="checkin-store">${isTL ? "PILIH OUTLET KUNJUNGAN" : "OUTLET PENUGASAN"}</label><select id="checkin-store" ${checkingIn ? "disabled" : ""}>${options || `<option value="">Tidak ada outlet yang ditugaskan</option>`}</select><small>${isTL ? "TL dapat memilih outlet di dalam cluster yang menjadi tanggung jawabnya." : "Outlet diambil dari daftar penugasan pada master data."}</small></div>
         <div class="bento bento-2" style="margin-top:14px">
           <div class="photo-box" id="selfie-preview">${selfieDataUrl ? `<img src="${selfieDataUrl}" alt="Selfie check-in"><b>Selfie siap dikirim</b><small>Foto sudah dikompresi.</small>` : `<div class="photo-ico">📸</div><b>Selfie check-in</b><small>Gunakan kamera depan perangkat.</small>`}<label class="btn btn-light btn-sm">${selfieDataUrl ? "Ganti foto" : "Ambil selfie"}<input id="selfie-file" type="file" accept="image/*" capture="user" hidden></label></div>
-          <div class="photo-box"><div class="photo-ico">📍</div><b>Lokasi perangkat</b><small id="geo-label">${geo ? `${geo.lat.toFixed(5)}, ${geo.lng.toFixed(5)} · ±${Math.round(geo.accuracy)} m` : "Belum mengambil koordinat GPS."}</small><button class="btn btn-light btn-sm" id="get-location">${geo ? "Perbarui lokasi" : "Ambil lokasi GPS"}</button></div>
+          <div class="photo-box"><div class="photo-ico">📍</div><b>Lokasi perangkat</b><small id="geo-label">${geo ? `${geo.lat.toFixed(5)}, ${geo.lng.toFixed(5)} · ±${Math.round(geo.accuracy)} m` : "Belum mengambil koordinat GPS."}</small><button class="btn btn-light btn-sm" id="get-location" ${locating || checkingIn ? "disabled" : ""}>${locating ? "Mengambil GPS…" : geo ? "Perbarui lokasi" : "Ambil lokasi GPS"}</button></div>
         </div>
         <div class="check-step ${selfieDataUrl?"done":""}" style="margin-top:14px"><div class="step-ico">1</div><div><b>Foto selfie tersimpan</b><small>Foto menjadi bukti kehadiran di outlet.</small></div><span class="step-status">${selfieDataUrl?"SELESAI":"WAJIB"}</span></div>
         <div class="check-step ${geo?"done":""}"><div class="step-ico">2</div><div><b>GPS berhasil direkam</b><small>${geo?`${geo.lat.toFixed(5)}, ${geo.lng.toFixed(5)} · ±${Math.round(geo.accuracy)} m`:"Aktifkan izin lokasi pada browser."}</small></div><span class="step-status">${geo?"SELESAI":"WAJIB"}</span></div>
-        <button class="btn btn-primary btn-block" id="submit-checkin" ${(!selfieDataUrl || !geo || !stores.length)?"disabled":""}>Konfirmasi check-in <span>→</span></button>
+        <button class="btn btn-primary btn-block" id="submit-checkin" ${(!selfieDataUrl || !geo || !stores.length || readingSelfie || locating || checkingIn)?"disabled":""}>${checkingIn ? "Menyimpan check-in…" : "Konfirmasi check-in →"}</button>
         <p class="card-note" style="margin:10px 0 0;text-align:center">Waktu, koordinat, dan foto akan tersimpan sebagai log aktivitas.</p>
       </div></div>`;
   }
@@ -367,7 +474,7 @@
     const pending = data.sales.filter(s => s.tlCode === session.profile.teamCode && s.status === "PENDING_TL");
     const onDuty = team.filter(t=>t.status==="ON_DUTY").length;
     return `<div class="welcome-banner"><div class="welcome-copy"><div class="eyebrow">TEAM LEADER CONTROL</div><h1>Lead the field.<br>Own the result.</h1><p>Pantau kehadiran, produktivitas, dan validasi transaksi seluruh SPG di cluster ${esc(session.profile.teamCode || "Anda")}.</p></div><div class="banner-stat"><b>${onDuty}/${team.length}</b><span>SPG ON DUTY</span></div></div>
-      <div class="page-head"><div><div class="eyebrow">TEAM SNAPSHOT</div><h1>Monitoring ${esc(session.profile.teamCode || "Tim")}</h1><p class="subhead">${esc(todayLabel())} · Pembaruan otomatis berkala</p></div><button class="btn btn-yellow" data-view="approvals">Review transaksi (${pending.length})</button></div>
+      <div class="page-head"><div><div class="eyebrow">TEAM SNAPSHOT</div><h1>Monitoring ${esc(session.profile.teamCode || "Tim")}</h1><p class="subhead">${esc(todayLabel())} · Check-in di ${esc(data.activeCheckIn?.storeName || "outlet")}</p></div><div class="tl-actions"><button class="btn btn-yellow" data-view="approvals">Review transaksi (${pending.length})</button><button class="btn btn-line" data-action="checkout">Check-out TL</button></div></div>
       <div class="bento bento-4">${metric("♧",team.length,"SPG dalam tim","#e9f3ff","#126bb4")}${metric("●",onDuty,"Sedang bertugas","#e8f8f1","#16865f")}${metric("✓",team.length-onDuty,"Belum check-in","#fff4bf","#b28a0d")}${metric("!",pending.length,"Menunggu approval","#ffecec","#d44b4b")}</div>
       <div class="bento bento-2" style="margin-top:16px"><section class="card"><div class="card-head"><div class="card-title">Status kehadiran SPG</div><span class="soft-badge">${esc(session.profile.teamCode || "Cluster")}</span></div>${team.length?team.map(t=>`<div class="list-row" style="margin:12px 0"><div class="avatar">${initials(t.name)}</div><div class="list-info"><b>${esc(t.name)}</b><small>${esc(t.storeName || "Belum check-in")} · ${number(t.totalQty||0)} unit · ${number(t.transactions||0)} transaksi</small></div><span class="status-badge ${t.status==="ON_DUTY"?"status-ok":"status-pending"}">${t.status==="ON_DUTY"?"ON DUTY":"OFF DUTY"}</span></div>`).join(""):`<div class="empty-state">Belum ada data SPG pada cluster ini.</div>`}</section>
       <section class="card"><div class="card-head"><div class="card-title">Antrean approval</div><span class="status-badge status-pending">${pending.length} pending</span></div>${simpleSalesList(pending.slice(0,5))}<button class="btn btn-line btn-block" style="margin-top:14px" data-view="approvals">Buka approval center →</button></section></div>`;
@@ -376,33 +483,34 @@
     const d = data.dashboard || {};
     const isClient = session.profile.role === "CLIENT";
     const sales = data.sales || [];
-    const byTL = ["TL 1","TL 2","TL 3","TL 4","TL 5","TL 6"].map(code=>({code,qty:sales.filter(s=>s.tlCode===code).reduce((a,s)=>a+Number(s.totalQty||0),0)}));
+    const byTL = ["TL 1","TL 2","TL 3","TL 4","TL 5","TL 6"].map(code => ({ code, qty:Number(d.clusterQty?.[code] || 0) }));
     const max = Math.max(1,...byTL.map(x=>x.qty));
-    const totalSku = (data.products || []).length || 61;
+    const totalSku = data.products.length;
     const priceMissing = Number(d.priceMissing ?? (data.products || []).filter(p=>Number(p.price||0)<=0).length);
     const priceReady = Math.max(0,totalSku-priceMissing);
-    const outletCount = Number(d.outletCount || data.stores?.length || 80);
+    const outletCount = Number(d.outletCount ?? data.stores.length);
     return `<div class="page-head"><div><div class="eyebrow">${isClient?"CLIENT VIEW · READ ONLY":"OPERATIONS COMMAND CENTER"}</div><h1>Executive dashboard.</h1><p class="subhead">Visibilitas aktivitas lapangan dan performa penjualan Campina · ${esc(todayLabel())}</p></div><button class="btn btn-line" data-action="refresh">↻ Sync data</button></div>
       <div class="bento bento-4">
         ${metric("▤",number(d.transactions ?? sales.length),"Total transaksi","#e9f3ff","#126bb4")}
-        ${metric("▣",number(d.totalQty ?? sales.reduce((a,s)=>a+Number(s.totalQty||0),0)),"Unit terjual","#fff4bf","#b28a0d")}
+        ${metric("▣",number(d.totalQty ?? sales.reduce((a,s)=>a+Number(s.totalQty||0),0)),"Unit tervalidasi","#fff4bf","#b28a0d")}
         ${metric("◷",money(d.totalAmount ?? sales.reduce((a,s)=>a+Number(s.totalAmount||0),0)),"Omzet tervalidasi","#e8f8f1","#16865f")}
         ${metric("●",`${number(d.activeSpg ?? 0)}`,"SPG sedang bertugas","#ffecec","#d44b4b")}
       </div>
       <div class="bento bento-2" style="margin-top:16px">
-        <section class="card"><div class="card-head"><div><div class="card-title">Volume penjualan per cluster</div><div class="card-note">Unit dari transaksi yang tercatat</div></div><span class="soft-badge">6 Cluster TL</span></div>
+        <section class="card"><div class="card-head"><div><div class="card-title">Volume penjualan per cluster</div><div class="card-note">Unit dari transaksi TL / Admin confirmed</div></div><span class="soft-badge">6 Cluster TL</span></div>
           <div class="chart-bars">${byTL.map(x=>`<div class="bar-col"><div class="bar-number">${number(x.qty)}</div><div class="bar" style="height:${Math.max(4,Math.round(x.qty/max*100))}%"></div><div class="bar-label">${x.code.replace("TL ","")}</div></div>`).join("")}</div>
         </section>
         <section class="card"><div class="card-head"><div class="card-title">Pipeline validasi</div><span class="card-note">Status transaksi</span></div>
           ${pipelineRow("Menunggu TL",d.pending ?? sales.filter(s=>s.status==="PENDING_TL").length,"#f1b83b")}
           ${pipelineRow("TL confirmed",d.confirmed ?? sales.filter(s=>s.status==="TL_CONFIRMED").length,"#208f69")}
           ${pipelineRow("Admin confirmed",d.adminConfirmed ?? sales.filter(s=>s.status==="ADMIN_CONFIRMED").length,"#1471bd")}
+          <div class="card-note">Omzet final Admin <strong>${money(d.finalAmount)}</strong></div>
           ${pipelineRow("Ditolak",d.rejected ?? sales.filter(s=>s.status==="TL_REJECTED"||s.status==="ADMIN_REJECTED").length,"#dc5555")}
         </section>
       </div>
       <div class="bento bento-2" style="margin-top:16px">
         <section class="card"><div class="card-head"><div class="card-title">Aktivitas transaksi terkini</div><button class="btn btn-light btn-sm" data-view="transactions">Lihat semua</button></div>${simpleSalesList(sales.slice(0,6))}</section>
-        <section class="card"><div class="card-head"><div class="card-title">Live field presence</div><span class="soft-badge">${(data.liveCheckIns||[]).filter(c=>c.role==="SPG").length} SPG aktif</span></div>${livePresenceList()}</section>
+        <section class="card"><div class="card-head"><div class="card-title">Live field presence</div><span class="soft-badge">${number(d.activeSpg ?? 0)} SPG aktif</span></div>${livePresenceList()}</section>
       </div>
       <div class="bento" style="margin-top:16px">
         <section class="card"><div class="card-head"><div class="card-title">Program readiness</div><span class="soft-badge">Workbook baseline</span></div>
@@ -431,7 +539,7 @@
     const rows = (data.liveCheckIns || []).filter(c => c.role === "SPG" || c.role === "TL");
     if (!rows.length) return `<div class="empty-state"><div class="empty-ico">📍</div>Belum ada SPG/TL yang check-in aktif.</div>`;
     const names = new Map((data.users || []).map(u=>[u.username,u.name]));
-    return `<div class="table-wrap"><table><thead><tr><th>Personel</th><th>Outlet</th><th>Check-in</th><th>Lokasi & bukti</th></tr></thead><tbody>${rows.slice(0,12).map(c=>{
+    return `<div class="table-wrap" id="live-presence-scroll"><table><thead><tr><th>Personel</th><th>Outlet</th><th>Check-in</th><th>Lokasi & bukti</th></tr></thead><tbody>${rows.map(c=>{
       const coords = Number.isFinite(Number(c.lat)) && Number.isFinite(Number(c.lng)) ? `https://www.google.com/maps?q=${encodeURIComponent(c.lat+","+c.lng)}` : "";
       return `<tr><td><strong>${esc(names.get(c.username)||c.personName||c.username)}</strong><br><small>${esc(c.role)} · ${esc(c.tlCode||"")}</small></td><td>${esc(c.storeName||"—")}</td><td>${c.checkInAt?new Date(c.checkInAt).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}):"—"}<br><small>±${number(c.accuracy||0)} m</small></td><td>${coords?`<a class="map-link" href="${coords}" target="_blank" rel="noopener">Buka peta ↗</a>`:"—"} ${c.checkInId?`<button class="btn btn-light btn-sm" data-action="view-selfie" data-id="${esc(c.checkInId)}">Selfie</button>`:""}</td></tr>`;
     }).join("")}</tbody></table></div>`;
@@ -453,32 +561,57 @@
   }
 
   function salesEntryView() {
-    const products = data.products.filter(p=>p.active !== false);
-    const options = products.map(p=>`<option value="${esc(p.sku)}">${esc(p.sku)} · ${esc(p.name)}${Number(p.price||0)>0?` — ${money(p.price)}`:" — harga belum diatur"}</option>`).join("");
+    const products = data.products.filter(p => p.active !== false);
+    const locked = savingSale || Boolean(pendingSale);
+    const { qty, amount } = draftTotals();
     return `<div class="page-head"><div><div class="eyebrow">POINT OF SALE</div><h1>Catat penjualan.</h1><p class="subhead">Satu transaksi wajib dilengkapi foto struk pembelian.</p></div><span class="status-badge status-ok">CHECK-IN AKTIF</span></div>
       <form id="sale-form" class="bento bento-2">
         <section class="card"><div class="card-head"><div class="card-title">Detail transaksi</div><span class="soft-badge">Step 01</span></div>
           <div class="field"><label>OUTLET</label><input value="${esc(data.activeCheckIn?.storeName || "Outlet check-in")}" readonly></div>
           <div class="field" style="margin-top:12px"><label>TANGGAL & WAKTU</label><input value="${esc(new Date().toLocaleString("id-ID"))}" readonly></div>
-          <div class="card-head" style="margin-top:21px"><div class="card-title">Daftar produk</div><button type="button" class="btn btn-light btn-sm" id="add-product-line">＋ Tambah SKU</button></div>
-          <div id="product-lines">${productLineMarkup(options)}</div>
-          <div class="row" style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);margin-top:17px;padding-top:15px"><span style="font-size:11px;color:#76869a;font-weight:800">TOTAL UNIT</span><b id="total-qty" style="font-size:22px;color:var(--navy)">1</b></div>
-          <div class="card-note" style="margin-top:8px">Harga produk belum tersedia pada workbook. Nilai omzet dihitung setelah master harga dilengkapi Admin.</div>
+          <div class="card-head" style="margin-top:21px"><div class="card-title">Daftar produk</div><button type="button" class="btn btn-light btn-sm" id="add-product-line" ${locked || saleDraftItems.length >= 100 ? "disabled" : ""}>＋ Tambah SKU</button></div>
+          <div id="product-lines">${productLineMarkup(products, locked)}</div>
+          <div class="row" style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);margin-top:17px;padding-top:15px"><span style="font-size:11px;color:#76869a;font-weight:800">TOTAL UNIT</span><b id="total-qty" style="font-size:22px;color:var(--navy)">${number(qty)}</b></div>
+          <div class="card-note">Estimasi subtotal <strong id="total-amount">${money(amount)}</strong></div>
+          <div class="card-note" style="margin-top:8px">Subtotal mengikuti master harga. Harga final dicatat saat transaksi tersimpan.</div>
         </section>
         <section class="card"><div class="card-head"><div class="card-title">Bukti pembelian</div><span class="soft-badge">Step 02</span></div>
-          <div class="photo-box" id="receipt-preview"><div class="photo-ico">🧾</div><b>Foto struk pembelian</b><small>Pastikan nominal dan detail transaksi terbaca.</small><label class="btn btn-light btn-sm">Ambil / pilih foto<input id="receipt-file" type="file" accept="image/*" capture="environment" hidden></label></div>
-          <div class="field" style="margin-top:15px"><label>CATATAN (OPSIONAL)</label><textarea id="sale-note" rows="3" placeholder="Contoh: transaksi promo bundling / catatan outlet"></textarea></div>
-          <div style="margin-top:18px"><button class="btn btn-primary btn-block" id="save-sale" type="submit">Kirim transaksi untuk approval →</button></div>
-          <p class="card-note" style="margin:10px 0 0">Transaksi akan masuk ke antrean TL dan tidak dihitung sebagai omzet tervalidasi sebelum dikonfirmasi.</p>
+          <div class="photo-box" id="receipt-preview">${receiptDataUrl ? `<img src="${esc(receiptDataUrl)}" alt="Foto struk"><b>Bukti struk siap dikirim</b>` : `<div class="photo-ico">🧾</div><b>Foto struk pembelian</b><small>Pastikan nominal dan detail transaksi terbaca.</small>`}
+            ${readingReceipt ? "<small>Memproses foto…</small>" : ""}
+            ${locked ? "" : `<label class="btn btn-light btn-sm">${receiptDataUrl ? "Ganti foto" : "Ambil / pilih foto"}<input id="receipt-file" type="file" accept="image/*" capture="environment" hidden></label>`}</div>
+          <div class="field" style="margin-top:15px"><label for="sale-note">CATATAN (OPSIONAL)</label><textarea id="sale-note" rows="3" maxlength="500" ${locked ? "disabled" : ""} placeholder="Contoh: transaksi promo bundling / catatan outlet">${esc(saleNote)}</textarea></div>
+          <div style="margin-top:18px"><button class="btn btn-primary btn-block" id="save-sale" type="submit" ${savingSale || readingReceipt || checkingOut ? "disabled" : ""}>${savingSale ? "Mengirim transaksi…" : pendingSale ? "Coba kirim ulang" : "Kirim transaksi untuk approval →"}</button></div>
+          ${pendingSale && !savingSale ? `<p class="card-note" role="status">Status pengiriman belum pasti. Kirim ulang draft yang sama untuk memeriksa hasil tanpa membuat duplikat.</p>` : ""}
+          <p class="card-note" style="margin:10px 0 0">Omzet masuk rekap tervalidasi setelah dikonfirmasi TL.</p>
         </section>
       </form>`;
   }
-  function productLineMarkup(options) {
-    return saleDraftItems.map((item,index)=>`<div class="product-line"><select class="product-select" data-index="${index}">${options.replace(`value="${esc(item.sku)}"`,`value="${esc(item.sku)}" selected`)}</select><input class="qty-input" data-index="${index}" type="number" min="1" max="9999" value="${Number(item.qty||1)}" aria-label="Jumlah"><button type="button" class="remove-line" data-remove-line="${index}" ${saleDraftItems.length===1?"disabled":""}>×</button></div>`).join("");
+  function productLineMarkup(products, locked) {
+    return saleDraftItems.map((item, index) => {
+      const options = products.map(p => {
+        const priced = Number(p.price) > 0;
+        const label = priced ? money(p.price) : "harga belum diatur";
+        return `<option value="${esc(p.sku)}" ${p.sku === item.sku ? "selected" : ""} ${!priced && !isDemo() ? "disabled" : ""}>${esc(p.sku)} · ${esc(p.name)} — ${label}</option>`;
+      }).join("");
+      return `<div class="product-line"><select class="product-select" aria-label="Produk ${index + 1}" data-index="${index}" required ${locked ? "disabled" : ""}><option value="">Pilih SKU</option>${options}</select><input class="qty-input" data-index="${index}" type="number" min="1" max="9999" value="${esc(item.qty)}" aria-label="Jumlah produk ${index + 1}" required ${locked ? "disabled" : ""}><button type="button" class="remove-line" aria-label="Hapus produk ${index + 1}" data-remove-line="${index}" ${locked || saleDraftItems.length === 1 ? "disabled" : ""}>×</button></div>`;
+    }).join("");
   }
+
+  function draftTotals() {
+    const prices = new Map(data.products.map(product => [product.sku, Number(product.price) || 0]));
+    return saleDraftItems.reduce((totals, item) => {
+      if (item.sku) {
+        const qty = Number(item.qty) || 0;
+        totals.qty += qty;
+        totals.amount += qty * (prices.get(item.sku) || 0);
+      }
+      return totals;
+    }, { qty:0, amount:0 });
+  }
+
   function historyView() {
     const sales = data.sales.filter(s=>s.username===session.profile.username);
-    return `<div class="page-head"><div><div class="eyebrow">MY PERFORMANCE</div><h1>Riwayat transaksi.</h1><p class="subhead">Semua penjualan yang sudah dikirim dari akun ini.</p></div><button class="btn btn-yellow" data-view="sale">＋ Input sales</button></div><section class="card"><div class="table-wrap"><table><thead><tr><th>ID Transaksi</th><th>Waktu</th><th>Outlet</th><th>Qty</th><th>Nilai</th><th>Status</th></tr></thead><tbody>${sales.length?sales.map(s=>`<tr><td><strong>${esc(s.saleId)}</strong></td><td>${s.createdAt?new Date(s.createdAt).toLocaleString("id-ID"):"—"}</td><td>${esc(s.storeName||"—")}</td><td>${number(s.totalQty)}</td><td>${money(s.totalAmount)}</td><td>${statusBadge(s.status)}</td></tr>`).join(""):`<tr><td colspan="6"><div class="empty-state">Belum ada data transaksi.</div></td></tr>`}</tbody></table></div></section>`;
+    return `<div class="page-head"><div><div class="eyebrow">MY PERFORMANCE</div><h1>Riwayat transaksi.</h1><p class="subhead">Transaksi terbaru dari akun ini.</p></div><button class="btn btn-yellow" data-view="sale">＋ Input sales</button></div><section class="card"><div class="table-wrap"><table><thead><tr><th>ID Transaksi</th><th>Waktu</th><th>Outlet</th><th>Qty</th><th>Nilai</th><th>Status</th></tr></thead><tbody>${sales.length?sales.map(s=>`<tr><td><strong>${esc(s.saleId)}</strong></td><td>${s.createdAt?new Date(s.createdAt).toLocaleString("id-ID"):"—"}</td><td>${esc(s.storeName||"—")}</td><td>${number(s.totalQty)}</td><td>${money(s.totalAmount)}</td><td>${statusBadge(s.status)}${s.tlReviewNote || s.reviewNote ? `<br><small>${esc(s.tlReviewNote || s.reviewNote)}</small>` : ""}</td></tr>`).join(""):`<tr><td colspan="6"><div class="empty-state">Belum ada data transaksi.</div></td></tr>`}</tbody></table></div></section>`;
   }
   function teamView() {
     const team = data.team || [];
@@ -491,7 +624,7 @@
   function transactionsView() {
     const role = session.profile.role;
     const visible = role === "ADMIN" || role === "SUPERADMIN" || role === "CLIENT" ? data.sales : [];
-    return `<div class="page-head"><div><div class="eyebrow">ALL AREA SALES</div><h1>Sales transactions.</h1><p class="subhead">${visible.length} transaksi tersedia pada scope akun ini.</p></div><button class="btn btn-line" data-action="export-csv">⇩ Export CSV</button></div><section class="card"><div class="table-wrap"><table><thead><tr><th>ID / Waktu</th><th>SPG</th><th>Outlet</th><th>Cluster</th><th>Qty</th><th>Nilai</th><th>Status</th><th>Bukti / Aksi</th></tr></thead><tbody>${visible.length?visible.map(s=>`<tr><td><strong>${esc(s.saleId)}</strong><br><small>${s.createdAt?new Date(s.createdAt).toLocaleString("id-ID"):""}</small></td><td>${esc(s.spgName||s.username)}</td><td>${esc(s.storeName||"—")}</td><td>${esc(s.tlCode||"—")}</td><td>${number(s.totalQty)}</td><td>${money(s.totalAmount)}</td><td>${statusBadge(s.status)}</td><td><div style="display:flex;gap:6px;flex-wrap:wrap">${s.receiptFileId||s.receiptDataUrl?`<button class="btn btn-light btn-sm" data-action="view-receipt" data-id="${esc(s.saleId)}">Lihat struk</button>`:"—"}${s.status==="TL_CONFIRMED" && (role==="ADMIN"||role==="SUPERADMIN")?`<button class="btn btn-primary btn-sm" data-action="admin-confirm" data-id="${esc(s.saleId)}">Confirm</button>`:""}</div></td></tr>`).join(""):`<tr><td colspan="8"><div class="empty-state">Belum ada transaksi yang masuk.</div></td></tr>`}</tbody></table></div></section>`;
+    return `<div class="page-head"><div><div class="eyebrow">ALL AREA SALES</div><h1>Sales transactions.</h1><p class="subhead">${visible.length} transaksi ditampilkan. Export CSV mencakup seluruh transaksi.</p></div><button class="btn btn-line" data-action="export-csv">⇩ Export CSV</button></div><section class="card"><div class="table-wrap"><table><thead><tr><th>ID / Waktu</th><th>SPG</th><th>Outlet</th><th>Cluster</th><th>Qty</th><th>Nilai</th><th>Status</th><th>Bukti / Aksi</th></tr></thead><tbody>${visible.length?visible.map(s=>`<tr><td><strong>${esc(s.saleId)}</strong><br><small>${s.createdAt?new Date(s.createdAt).toLocaleString("id-ID"):""}</small></td><td>${esc(s.spgName||s.username)}</td><td>${esc(s.storeName||"—")}</td><td>${esc(s.tlCode||"—")}</td><td>${number(s.totalQty)}</td><td>${money(s.totalAmount)}</td><td>${statusBadge(s.status)}</td><td><div style="display:flex;gap:6px;flex-wrap:wrap">${s.receiptFileId||s.receiptDataUrl?`<button class="btn btn-light btn-sm" data-action="view-receipt" data-id="${esc(s.saleId)}">Lihat struk</button>`:"—"}${s.status==="TL_CONFIRMED" && (role==="ADMIN"||role==="SUPERADMIN")?`<button class="btn btn-primary btn-sm" data-action="admin-confirm" data-id="${esc(s.saleId)}">Confirm</button>`:""}</div></td></tr>`).join(""):`<tr><td colspan="8"><div class="empty-state">Belum ada transaksi yang masuk.</div></td></tr>`}</tbody></table></div></section>`;
   }
   function productsView() {
     const products = data.products || [];
@@ -516,72 +649,179 @@
     if (!navigator.geolocation) throw new Error("Browser ini tidak mendukung GPS.");
     return new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(pos=>resolve({lat:pos.coords.latitude,lng:pos.coords.longitude,accuracy:pos.coords.accuracy}),err=>reject(new Error(err.message || "Izin lokasi ditolak.")),{enableHighAccuracy:true,timeout:20000,maximumAge:0}));
   }
-  async function compressImage(file, maxWidth = 1440, quality = .72) {
-    if (!file || !file.type.startsWith("image/")) throw new Error("Pilih file gambar yang valid.");
-    const data = await new Promise((resolve,reject)=>{ const r=new FileReader(); r.onload=()=>resolve(r.result); r.onerror=reject; r.readAsDataURL(file); });
-    const img = await new Promise((resolve,reject)=>{ const i=new Image(); i.onload=()=>resolve(i); i.onerror=reject; i.src=data; });
-    const scale = Math.min(1,maxWidth/img.width);
-    const canvas = document.createElement("canvas"); canvas.width=Math.round(img.width*scale); canvas.height=Math.round(img.height*scale);
-    canvas.getContext("2d").drawImage(img,0,0,canvas.width,canvas.height);
-    return canvas.toDataURL("image/jpeg",quality);
-  }
-  async function submitCheckin() {
-    const storeId = $("#checkin-store")?.value;
-    if (!storeId) return toast("Pilih outlet terlebih dahulu.","error");
-    if (!selfieDataUrl || !geo) return toast("Selfie dan GPS wajib dilengkapi.","error");
-    const button=$("#submit-checkin"); button.disabled=true; button.textContent="Menyimpan check-in…";
+  async function compressImage(file, maxSize) {
+    if (!file || (file.type && !file.type.startsWith("image/"))) throw new Error("Pilih file foto yang valid.");
+    const url = URL.createObjectURL(file);
     try {
-      const store = data.stores.find(s=>s.storeId===storeId);
-      if (isDemo()) {
-        const st=demoState();
-        st.activeCheckIns[session.profile.username]={storeId,storeName:store?.storeName||"Outlet",address:store?.address||"",tlCode:store?.tlCode||session.profile.teamCode||"TL 1",checkInAt:new Date().toISOString(),lat:geo.lat,lng:geo.lng,accuracy:geo.accuracy,selfieDataUrl};
-        st.audit.unshift({createdAt:new Date().toISOString(),username:session.profile.username,action:"CHECK_IN",entityId:storeId,detail:"Demo check-in"}); saveDemoState(st);
-        data.activeCheckIn=st.activeCheckIns[session.profile.username];
-      } else {
-        await api("checkin",{storeId,lat:geo.lat,lng:geo.lng,accuracy:geo.accuracy,selfieDataUrl});
-        await refreshData(true);
+      const img = new Image();
+      img.src = url;
+      await img.decode().catch(() => { throw new Error("Foto tidak dapat dibaca. Ambil foto baru atau pilih JPG, PNG, atau WebP."); });
+      const scale = Math.min(1, maxSize / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      for (const quality of [.82, .68, .5]) {
+        const photo = canvas.toDataURL("image/jpeg", quality);
+        if (photo.startsWith("data:image/jpeg;base64,") && photo.length < 2 * 1024 * 1024 * 4 / 3) return photo;
       }
-      selfieDataUrl=""; geo=null; toast("Check-in berhasil. Akses operasional dibuka.","success"); render(); startPolling();
-    } catch (error) { toast(error.message||"Check-in gagal.","error"); button.disabled=false; button.textContent="Konfirmasi check-in →"; }
-  }
-  async function checkout() {
-    if (!confirm("Akhiri shift dan lakukan check-out?")) return;
-    try {
-      if (isDemo()) { const st=demoState(); delete st.activeCheckIns[session.profile.username]; st.audit.unshift({createdAt:new Date().toISOString(),username:session.profile.username,action:"CHECK_OUT",entityId:data.activeCheckIn?.storeId,detail:"Demo checkout"}); saveDemoState(st); }
-      else await api("checkout",{});
-      data.activeCheckIn=null; stopPolling(); toast("Check-out berhasil. Menu operasional dikunci kembali.","success"); render();
-    } catch (error) { toast(error.message||"Check-out gagal.","error"); }
+      throw new Error("Foto terlalu besar. Ambil ulang dengan resolusi lebih rendah.");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   }
 
-  function itemSummaryItems(items, products) {
-    return items.map(item=>({sku:item.sku,qty:Number(item.qty||0),name:(products.find(p=>p.sku===item.sku)||{}).name||item.sku}));
+  async function submitCheckin() {
+    if (checkingIn || readingSelfie || locating) return;
+    const storeId = $("#checkin-store")?.value;
+    if (!storeId) return toast("Pilih outlet terlebih dahulu.", "error");
+    if (!selfieDataUrl || !geo) return toast("Selfie dan GPS wajib dilengkapi.", "error");
+    const requestSession = session;
+    checkingIn = true;
+    $("#submit-checkin").disabled = true;
+    $("#submit-checkin").textContent = "Menyimpan check-in…";
+    try {
+      if (isDemo()) {
+        const store = data.stores.find(s => s.storeId === storeId);
+        const st = demoState();
+        st.activeCheckIns[session.profile.username] = { checkInId:"DEMO-CI-" + Date.now(), storeId, storeName:store.storeName, address:store.address, tlCode:store.tlCode, checkInAt:new Date().toISOString(), ...geo, selfieDataUrl };
+        st.audit.unshift({ createdAt:new Date().toISOString(), username:session.profile.username, action:"CHECK_IN", entityId:storeId, detail:"Demo check-in" });
+        saveDemoState(st);
+      } else {
+        try {
+          await api("checkin", { storeId, ...geo, selfieDataUrl });
+        } catch (error) {
+          // The request can commit before the response reaches the device.
+          if (session !== requestSession || !["NETWORK", "RETRY_SALE"].includes(error.code)) throw error;
+          await refreshData(true);
+          if (!data.activeCheckIn) throw error;
+        }
+      }
+      checkinStoreId = "";
+      selfieDataUrl = "";
+      geo = null;
+      view = "home";
+      toast("Check-in berhasil.", "success");
+      await refreshAfterWrite();
+    } catch (error) {
+      if (session === requestSession || error.code === "SESSION_EXPIRED") toast(error.message, "error");
+    } finally {
+      if (session === requestSession) {
+        checkingIn = false;
+        render();
+        startPolling();
+      }
+    }
+  }
+
+  async function checkout() {
+    if (checkingOut || savingSale) return;
+    if (pendingSale) {
+      view = "sale";
+      render();
+      return toast("Selesaikan pengiriman transaksi sebelum check-out.", "error");
+    }
+    const hasDraft = receiptDataUrl || saleNote || saleDraftItems.some(item => item.sku);
+    const question = hasDraft ? "Akhiri shift? Draft transaksi yang belum dikirim akan dihapus." : "Akhiri shift dan lakukan check-out?";
+    if (!confirm(question)) return;
+    const requestSession = session;
+    checkingOut = true;
+    try {
+      if (isDemo()) {
+        const st = demoState();
+        delete st.activeCheckIns[session.profile.username];
+        st.audit.unshift({ createdAt:new Date().toISOString(), username:session.profile.username, action:"CHECK_OUT", entityId:data.activeCheckIn?.storeId, detail:"Demo checkout" });
+        saveDemoState(st);
+      } else {
+        const checkInId = data.activeCheckIn?.checkInId;
+        try {
+          await api("checkout", { checkInId });
+        } catch (error) {
+          if (session !== requestSession || !["NETWORK", "RETRY_SALE"].includes(error.code)) throw error;
+          await refreshData(true);
+          if (data.activeCheckIn) throw error;
+        }
+      }
+      if (session !== requestSession) return;
+      resetSaleDraft();
+      data = { ...emptyData(), stores:data.stores };
+      view = "home";
+      toast("Check-out berhasil.", "success");
+      await refreshAfterWrite();
+    } catch (error) {
+      if (session === requestSession || error.code === "SESSION_EXPIRED") toast(error.message, "error");
+    } finally {
+      if (session === requestSession) {
+        checkingOut = false;
+        render();
+      }
+    }
+  }
+
+  async function refreshAfterWrite() {
+    try {
+      await refreshData(true);
+    } catch (error) {
+      if (session) {
+        syncError = true;
+        toast("Perubahan tersimpan. Pembaruan tampilan tertunda.", "error");
+      }
+    }
   }
 
   async function submitSale(event) {
     event.preventDefault();
-    const items = saleDraftItems.map(x=>({sku:x.sku,qty:Number(x.qty)})).filter(x=>x.sku && x.qty>0);
-    if (!items.length) return toast("Tambahkan setidaknya satu SKU dan jumlahnya.","error");
-    if (!isDemo()) {
-      const unpriced = items.filter(item => {
-        const product = data.products.find(p=>p.sku===item.sku);
-        return !product || Number(product.price||0)<=0;
-      });
-      if (unpriced.length) return toast(`Harga belum diatur untuk ${unpriced.map(x=>x.sku).join(", ")}. Hubungi Admin.`,"error");
+    if (savingSale || readingReceipt || checkingOut) return;
+    if (!navigator.onLine) return toast("Koneksi offline. Transaksi belum dapat dikirim.", "error");
+    let payload = pendingSale;
+    if (!payload) {
+      const items = saleDraftItems.map(item => ({ sku:item.sku, qty:Number(item.qty) }));
+      if (items.some(item => !item.sku || !Number.isInteger(item.qty) || item.qty <= 0 || item.qty > 9999)) {
+        return toast("Pilih SKU dan isi jumlah 1–9.999 di setiap baris.", "error");
+      }
+      if (items.reduce((sum, item) => sum + item.qty, 0) > 10000) return toast("Maksimal 10.000 unit per transaksi.", "error");
+      if (!receiptDataUrl) return toast("Foto struk pembelian wajib dilampirkan.", "error");
+      payload = { requestId:crypto.randomUUID(), checkInId:data.activeCheckIn?.checkInId, items, receiptDataUrl, note:saleNote };
+      if (!isDemo()) pendingSale = payload;
     }
-    if (!receiptDataUrl) return toast("Foto struk pembelian wajib dilampirkan.","error");
-    if (!navigator.onLine) return toast("Koneksi offline. Transaksi belum dapat dikirim.","error");
-    const button=$("#save-sale"); button.disabled=true; button.textContent="Mengirim transaksi…";
+
+    const requestSession = session;
+    savingSale = true;
+    render();
     try {
       if (isDemo()) {
-        const state=demoState();
-        const totalQty=items.reduce((a,x)=>a+x.qty,0);
-        const sale={saleId:"DEMO-"+String(Date.now()).slice(-7),createdAt:new Date().toISOString(),username:session.profile.username,spgName:session.profile.name,storeId:data.activeCheckIn.storeId,storeName:data.activeCheckIn.storeName,tlCode:session.profile.teamCode,totalQty,totalAmount:0,status:"PENDING_TL",receiptDataUrl,itemSummary:items.map(i=>`${i.sku} × ${i.qty}`).join(" · "),note:$("#sale-note")?.value||""};
-        state.sales.unshift(sale); state.audit.unshift({createdAt:new Date().toISOString(),username:session.profile.username,action:"SALE_CREATE",entityId:sale.saleId,detail:`${totalQty} unit`}); saveDemoState(state);
+        const state = demoState();
+        const totalQty = payload.items.reduce((total, item) => total + item.qty, 0);
+        const sale = {
+          saleId:"DEMO-" + payload.requestId.slice(0, 8), createdAt:new Date().toISOString(),
+          username:session.profile.username, spgName:session.profile.name, storeId:data.activeCheckIn.storeId,
+          storeName:data.activeCheckIn.storeName, tlCode:data.activeCheckIn.tlCode, totalQty, totalAmount:draftTotals().amount,
+          status:"PENDING_TL", receiptDataUrl:payload.receiptDataUrl, note:payload.note, items:payload.items,
+          itemSummary:payload.items.map(item => `${item.sku} × ${item.qty}`).join(" · ")
+        };
+        state.sales.unshift(sale);
+        state.audit.unshift({ createdAt:sale.createdAt, username:session.profile.username, action:"SALE_CREATE", entityId:sale.saleId, detail:`${totalQty} unit` });
+        saveDemoState(state);
       } else {
-        await api("createSale",{items,receiptDataUrl,note:$("#sale-note")?.value||""});
+        await api("createSale", payload);
       }
-      receiptDataUrl=""; saleDraftItems=[{sku:data.products[0]?.sku||"",qty:1}]; await refreshData(true); view="history"; toast("Transaksi berhasil dikirim ke antrean TL.","success"); render();
-    } catch (error) { toast(error.message||"Gagal menyimpan transaksi.","error"); button.disabled=false; button.textContent="Kirim transaksi untuk approval →"; }
+      resetSaleDraft();
+      view = "history";
+      toast("Transaksi berhasil dikirim ke antrean TL.", "success");
+      await refreshAfterWrite();
+    } catch (error) {
+      if (session !== requestSession && error.code !== "SESSION_EXPIRED") return;
+      if (!["NETWORK", "RETRY_SALE"].includes(error.code)) pendingSale = null;
+      toast(error.code === "NETWORK" ? "Status transaksi belum pasti. Gunakan Coba kirim ulang saat koneksi stabil." : error.message, "error");
+    } finally {
+      if (session === requestSession) {
+        savingSale = false;
+        render();
+      }
+    }
   }
 
   async function reviewSale(saleId, decision) {
@@ -594,7 +834,7 @@
         sale.status=decision==="approve"?"TL_CONFIRMED":"TL_REJECTED"; sale.reviewNote=note; sale.reviewedAt=new Date().toISOString();
         st.audit.unshift({createdAt:new Date().toISOString(),username:session.profile.username,action:decision==="approve"?"TL_CONFIRM":"TL_REJECT",entityId:saleId,detail:note}); saveDemoState(st);
       } else await api("tlReview",{saleId,decision,note});
-      await refreshData(true); toast(decision==="approve"?"Transaksi dikonfirmasi TL.":"Transaksi ditolak.","success"); render();
+      await refreshAfterWrite(); toast(decision==="approve"?"Transaksi dikonfirmasi TL.":"Transaksi ditolak.","success"); render();
     } catch(error) { toast(error.message||"Approval gagal.","error"); }
   }
   async function adminConfirm(saleId) {
@@ -602,13 +842,13 @@
     try {
       if (isDemo()) { const st=demoState();const s=st.sales.find(x=>x.saleId===saleId);if(!s)throw new Error("Transaksi tidak ditemukan.");s.status="ADMIN_CONFIRMED";st.audit.unshift({createdAt:new Date().toISOString(),username:session.profile.username,action:"ADMIN_CONFIRM",entityId:saleId,detail:"Admin confirmation"});saveDemoState(st); }
       else await api("adminConfirm",{saleId});
-      await refreshData(true); toast("Transaksi masuk final rekap.","success"); render();
+      await refreshAfterWrite(); toast("Transaksi masuk final rekap.","success"); render();
     } catch(error) { toast(error.message||"Konfirmasi gagal.","error"); }
   }
 
   function openPriceModal(sku) {
     const p=data.products.find(x=>x.sku===sku); if(!p)return;
-    showModal(`<h2>Atur harga SKU</h2><p>${esc(p.sku)} · ${esc(p.name)}</p><div class="field"><label>HARGA JUAL (RUPIAH)</label><input id="price-input" type="number" min="0" step="100" value="${Number(p.price||0)}"></div><div class="modal-actions"><button class="btn btn-light" data-modal-close>Batal</button><button class="btn btn-primary" id="save-price" data-sku="${esc(sku)}">Simpan harga</button></div>`);
+    showModal(`<h2>Atur harga SKU</h2><p>${esc(p.sku)} · ${esc(p.name)}</p><div class="field"><label>HARGA JUAL (RUPIAH)</label><input id="price-input" type="number" min="1" max="1000000000" step="any" value="${Number(p.price||0)}"></div><div class="modal-actions"><button class="btn btn-light" data-modal-close>Batal</button><button class="btn btn-primary" id="save-price" data-sku="${esc(sku)}">Simpan harga</button></div>`);
     $("#save-price").addEventListener("click",async()=>{
       const price=Number($("#price-input").value);if(!price||price<0)return toast("Harga harus lebih dari 0.","error");
       try { if(isDemo()){p.price=price;} else await api("updateProductPrice",{sku,price}); hideModal(); await refreshData(true); render(); toast("Harga produk diperbarui.","success"); }
@@ -630,95 +870,186 @@
     modalRoot.addEventListener("click",e=>{if(e.target===modalRoot||e.target.closest("[data-modal-close]"))hideModal();});
   }
   function hideModal(){if(modalRoot)modalRoot.remove();modalRoot=null;}
-  function viewReceipt(saleId) {
-    const sale=data.sales.find(s=>s.saleId===saleId);if(!sale)return;
-    if(sale.receiptDataUrl){showModal(`<h2>Bukti struk</h2><p>${esc(sale.saleId)} · ${esc(sale.storeName||"")}</p><img src="${sale.receiptDataUrl}" style="width:100%;max-height:65vh;object-fit:contain;border-radius:13px;background:#f5f8fc"><div class="modal-actions"><button class="btn btn-light" data-modal-close>Tutup</button></div>`);return;}
-    if(sale.receiptFileId && !isDemo()) { api("getReceipt",{fileId:sale.receiptFileId}).then(r=>showModal(`<h2>Bukti struk</h2><p>${esc(sale.saleId)}</p><img src="${r.dataUrl}" style="width:100%;max-height:65vh;object-fit:contain;border-radius:13px;background:#f5f8fc"><div class="modal-actions"><button class="btn btn-light" data-modal-close>Tutup</button></div>`)).catch(e=>toast(e.message||"Struk tidak dapat dibuka.","error")); }
-  }
-  function viewCheckInPhoto(checkInId) {
-    const local = (data.liveCheckIns||[]).find(c=>c.checkInId===checkInId);
-    if(isDemo() && local?.selfieDataUrl) { showModal(`<h2>Selfie check-in</h2><p>${esc(local.username)} · ${esc(local.storeName||"")}</p><img src="${local.selfieDataUrl}" style="width:100%;max-height:65vh;object-fit:contain;border-radius:13px;background:#f5f8fc"><div class="modal-actions"><button class="btn btn-light" data-modal-close>Tutup</button></div>`); return; }
-    if(isDemo()) return toast("Mode demo tidak menyimpan bukti selfie.");
-    api("getCheckInPhoto",{checkInId}).then(r=>showModal(`<h2>Selfie check-in</h2><img src="${r.dataUrl}" style="width:100%;max-height:65vh;object-fit:contain;border-radius:13px;background:#f5f8fc"><div class="modal-actions"><button class="btn btn-light" data-modal-close>Tutup</button></div>`)).catch(e=>toast(e.message||"Foto check-in tidak dapat dibuka.","error"));
+  function showEvidence(title, subtitle, dataUrl) {
+    if (!/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) {
+      return toast("Format bukti foto tidak valid.", "error");
+    }
+    showModal(`<h2>${esc(title)}</h2><p>${esc(subtitle)}</p><img src="${esc(dataUrl)}" alt="${esc(title)}" style="width:100%;max-height:65vh;object-fit:contain;border-radius:13px;background:#f5f8fc"><div class="modal-actions"><button class="btn btn-light" data-modal-close>Tutup</button></div>`);
   }
 
-  function exportCsv() {
-    const rows=data.sales||[];const header=["saleId","createdAt","username","spgName","storeName","tlCode","totalQty","totalAmount","status"];
-    const csv=[header.join(","),...rows.map(s=>header.map(k=>'"'+String(s[k]??"").replace(/"/g,'""')+'"').join(","))].join("\n");
-    const link=document.createElement("a");link.href=URL.createObjectURL(new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"}));link.download=`campina-pos-transactions-${new Date().toISOString().slice(0,10)}.csv`;link.click();URL.revokeObjectURL(link.href);
+  async function viewReceipt(saleId) {
+    const sale = data.sales.find(s => s.saleId === saleId);
+    if (!sale) return;
+    try {
+      const photo = isDemo() ? sale.receiptDataUrl : (await api("getReceipt", { fileId:sale.receiptFileId })).dataUrl;
+      showEvidence("Bukti struk", sale.saleId, photo);
+    } catch (error) {
+      if (error.code !== "SESSION_CHANGED") toast(error.message, "error");
+    }
+  }
+
+  async function viewCheckInPhoto(checkInId) {
+    const checkIn = data.liveCheckIns.find(ci => ci.checkInId === checkInId);
+    try {
+      const photo = isDemo() ? checkIn?.selfieDataUrl : (await api("getCheckInPhoto", { checkInId })).dataUrl;
+      showEvidence("Selfie check-in", checkIn?.storeName || "", photo);
+    } catch (error) {
+      if (error.code !== "SESSION_CHANGED") toast(error.message, "error");
+    }
+  }
+
+  async function exportCsv(button) {
+    const header = ["saleId","createdAt","username","spgName","storeName","tlCode","totalQty","totalAmount","status"];
+    button.disabled = true;
+    try {
+      const rows = isDemo() ? data.sales.map(sale => header.map(key => sale[key])) : await api("exportSales");
+      const field = value => {
+        const input = String(value ?? "");
+        const safe = typeof value === "string" && /^(?:[\t\r\n]|[\s\u0000-\u001f]*[=+@-])/.test(input) ? "'" + input : input;
+        return '"' + safe.replace(/"/g, '""') + '"';
+      };
+      const csv = [header, ...rows].map(row => row.map(field).join(",")).join("\r\n");
+      const link = document.createElement("a");
+      const url = URL.createObjectURL(new Blob(["\ufeff" + csv], { type:"text/csv;charset=utf-8" }));
+      link.href = url;
+      link.download = `campina-pos-transactions-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      if (error.code !== "SESSION_CHANGED") toast(error.message, "error");
+    } finally {
+      button.disabled = false;
+    }
   }
 
   function bindAppEvents() {
-    $$("[data-view]").forEach(button=>button.addEventListener("click",()=>{view=button.dataset.view;render();}));
-    $$("[data-action]").forEach(button=>button.addEventListener("click",()=>handleAction(button)));
-    $("#get-location")?.addEventListener("click",async()=>{const b=$("#get-location");b.disabled=true;b.textContent="Mengambil GPS…";try{geo=await getGeo();$("#geo-label").textContent=`${geo.lat.toFixed(5)}, ${geo.lng.toFixed(5)} · ±${Math.round(geo.accuracy)} m`;render();}catch(e){toast(`GPS gagal: ${e.message}`,"error");b.disabled=false;b.textContent="Ambil lokasi GPS";}});
-    attachSelfieInput();
-    $("#submit-checkin")?.addEventListener("click",submitCheckin);
-    $("#add-product-line")?.addEventListener("click",()=>{saleDraftItems.push({sku:data.products[0]?.sku||"",qty:1});render();});
-    $$(".product-select").forEach(el=>el.addEventListener("change",()=>{saleDraftItems[Number(el.dataset.index)].sku=el.value;}));
-    $$(".qty-input").forEach(el=>el.addEventListener("input",()=>{saleDraftItems[Number(el.dataset.index)].qty=Math.max(1,Number(el.value||1));updateQtyTotal();}));
-    $$("[data-remove-line]").forEach(el=>el.addEventListener("click",()=>{saleDraftItems.splice(Number(el.dataset.removeLine),1);render();}));
-    attachReceiptInput();
-    $("#sale-form")?.addEventListener("submit",submitSale);
-  }
-  function attachSelfieInput() {
-    const input=$("#selfie-file");
-    if(!input || input.dataset.bound) return;
-    input.dataset.bound="1";
-    input.addEventListener("change",async e=>{
-      const file=e.target.files?.[0]; if(!file)return;
+    $$("[data-view]").forEach(button => button.addEventListener("click", () => {
+      if (savingSale || checkingOut) return;
+      view = button.dataset.view;
+      render();
+    }));
+    $$("[data-action]").forEach(button => button.addEventListener("click", () => handleAction(button)));
+    $("#checkin-store")?.addEventListener("change", event => { checkinStoreId = event.target.value; });
+    $("#get-location")?.addEventListener("click", async () => {
+      if (checkingIn || locating) return;
+      const requestSession = session;
+      locating = true;
+      geo = null;
+      render();
       try {
-        selfieDataUrl=await compressImage(file,1280,.72);
-        const preview=$("#selfie-preview");
-        preview.innerHTML=`<img src="${selfieDataUrl}" alt="Selfie check-in"><b>Selfie siap dikirim</b><small>Foto sudah dikompresi.</small><label class="btn btn-light btn-sm">Ganti foto<input id="selfie-file" type="file" accept="image/*" capture="user" hidden></label>`;
-        attachSelfieInput();
-        const submit=$("#submit-checkin"); if(submit && geo) submit.disabled=false;
-      } catch(err) { toast(err.message,"error"); }
+        const location = await getGeo();
+        if (session === requestSession) geo = location;
+      } catch (error) {
+        if (session === requestSession) toast("GPS gagal. Periksa izin lokasi dan coba kembali.", "error");
+      } finally {
+        if (session === requestSession) {
+          locating = false;
+          render();
+        }
+      }
     });
-  }
-  function attachReceiptInput() {
-    const input=$("#receipt-file");
-    if(!input || input.dataset.bound) return;
-    input.dataset.bound="1";
-    input.addEventListener("change",async e=>{
-      const file=e.target.files?.[0]; if(!file)return;
-      try {
-        receiptDataUrl=await compressImage(file,1600,.72);
-        const preview=$("#receipt-preview");
-        preview.innerHTML=`<img src="${receiptDataUrl}" alt="Foto struk"><b>Bukti struk siap dikirim</b><small>Foto berhasil dikompresi.</small><label class="btn btn-light btn-sm">Ganti foto<input id="receipt-file" type="file" accept="image/*" capture="environment" hidden></label>`;
-        attachReceiptInput();
-      } catch(err) { toast(err.message,"error"); }
+    $("#selfie-file")?.addEventListener("change", event => selectPhoto(event, "selfie"));
+    $("#receipt-file")?.addEventListener("change", event => selectPhoto(event, "receipt"));
+    $("#submit-checkin")?.addEventListener("click", submitCheckin);
+    $("#add-product-line")?.addEventListener("click", () => {
+      saleDraftItems.push({ sku:"", qty:1 });
+      render();
+      $$(".product-select").at(-1)?.focus();
     });
+    $$(".product-select").forEach(el => el.addEventListener("change", () => {
+      saleDraftItems[Number(el.dataset.index)].sku = el.value;
+      updateDraftTotals();
+    }));
+    $$(".qty-input").forEach(el => el.addEventListener("input", () => {
+      saleDraftItems[Number(el.dataset.index)].qty = el.value;
+      updateDraftTotals();
+    }));
+    $$("[data-remove-line]").forEach(el => el.addEventListener("click", () => {
+      saleDraftItems.splice(Number(el.dataset.removeLine), 1);
+      render();
+    }));
+    $("#sale-note")?.addEventListener("input", event => { saleNote = event.target.value; });
+    $("#sale-form")?.addEventListener("submit", submitSale);
   }
-  function updateQtyTotal(){const el=$("#total-qty");if(el)el.textContent=number(saleDraftItems.reduce((a,x)=>a+Number(x.qty||0),0));}
+
+  async function selectPhoto(event, kind) {
+    const file = event.target.files?.[0];
+    const isSelfie = kind === "selfie";
+    if (!file || (isSelfie ? readingSelfie || checkingIn : readingReceipt || savingSale || pendingSale)) return;
+    const requestSession = session;
+    const requestCheckIn = data.activeCheckIn?.checkInId;
+    if (isSelfie) {
+      readingSelfie = true;
+      selfieDataUrl = "";
+    } else {
+      readingReceipt = true;
+      receiptDataUrl = "";
+    }
+    render();
+    try {
+      const photo = await compressImage(file, isSelfie ? 1280 : 1920);
+      if (session === requestSession && data.activeCheckIn?.checkInId === requestCheckIn) {
+        if (isSelfie) selfieDataUrl = photo;
+        else receiptDataUrl = photo;
+      }
+    } catch (error) {
+      if (session === requestSession) toast(error.message, "error");
+    } finally {
+      if (session === requestSession) {
+        if (isSelfie) readingSelfie = false;
+        else readingReceipt = false;
+        render();
+      }
+    }
+  }
+
+  function updateDraftTotals() {
+    const { qty, amount } = draftTotals();
+    $("#total-qty").textContent = number(qty);
+    $("#total-amount").textContent = money(amount);
+  }
+
   async function handleAction(button) {
     const action=button.dataset.action;
     if(action==="logout") return logout();
     if(action==="checkout") return checkout();
-    if(action==="refresh") {button.disabled=true;try{await refreshData(true);render();toast("Data berhasil diperbarui.","success");}catch(e){toast(e.message||"Sync gagal.","error");}return;}
+    if (action === "refresh") {
+      button.disabled = true;
+      try {
+        await refreshData(true);
+        render();
+        toast("Data berhasil diperbarui.", "success");
+      } catch (error) {
+        if (error.code !== "SESSION_CHANGED") toast(error.message || "Sync gagal.", "error");
+      } finally {
+        button.disabled = false;
+      }
+      return;
+    }
     if(action==="review-sale") return reviewSale(button.dataset.id,button.dataset.decision);
     if(action==="admin-confirm") return adminConfirm(button.dataset.id);
     if(action==="view-receipt") return viewReceipt(button.dataset.id);
     if(action==="view-selfie") return viewCheckInPhoto(button.dataset.id);
     if(action==="edit-price") return openPriceModal(button.dataset.sku);
     if(action==="new-user") return newUserModal();
-    if(action==="export-csv") return exportCsv();
+    if(action==="export-csv") return exportCsv(button);
   }
 
   function bindGlobalEvents() {
-    window.addEventListener("online",()=>{toast("Koneksi kembali aktif.","success");if(session)refreshData(false);});
-    window.addEventListener("offline",()=>toast("Koneksi terputus. Periksa jaringan.","error"));
+    window.addEventListener("online", () => { updateSyncStatus(); poll(); });
+    window.addEventListener("offline", () => { updateSyncStatus(); toast("Koneksi terputus. Periksa jaringan.", "error"); });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
     window.addEventListener("beforeinstallprompt",event=>{event.preventDefault();installPrompt=event;});
     document.addEventListener("click",async event=>{
       if(event.target.closest("#install-app")){if(!installPrompt)return toast("Gunakan menu browser → Install app / Add to Home Screen.");installPrompt.prompt();await installPrompt.userChoice;installPrompt=null;}
     });
   }
   function registerPwa() {
-    if("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(err=>console.warn("Service worker registration failed",err));
+    if("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(err=>console.warn("Service worker registration failed",err));
   }
 
   bindGlobalEvents(); registerPwa();
   if(session) {
-    refreshData(true).then(()=>{render();startPolling();}).catch(error=>{toast(error.message||"Tidak dapat memuat data.","error");saveSession(null);loginScreen();});
+    refreshData(true).then(()=>{render();startPolling();}).catch(error=>{toast(error.message||"Tidak dapat memuat data.","error");clearSession();});
   } else loginScreen();
 })();

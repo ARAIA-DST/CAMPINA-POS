@@ -2,7 +2,7 @@
 const CACHE_NAME = "campina-pos-shell-v5";
 const SCOPE_URL = self.registration.scope;
 const APP_SHELL = [
-  "./", "./index.html", "./404.html", "./styles.css", "./design-system-campina.css", "./app.js", "./config.js",
+  "./", "./index.html", "./404.html", "./styles.css", "./app.js", "./config.js",
   "./manifest.webmanifest", "./assets/icons/icon-192.png", "./assets/icons/icon-512.png",
   "./assets/brand/campina-logo.png", "./assets/og/campina-pos-og.jpg"
 ].map(path => new URL(path, SCOPE_URL).href);
@@ -11,7 +11,7 @@ const INDEX_URL = new URL("./index.html", SCOPE_URL).href;
 const CONFIG_URL = new URL("./config.js", SCOPE_URL).href;
 
 self.addEventListener("install", event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL)));
+  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL.map(url => new Request(url, { cache:"reload" })))));
   self.skipWaiting();
 });
 
