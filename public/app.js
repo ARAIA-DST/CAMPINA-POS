@@ -90,6 +90,19 @@
   let modalRoot = null;
   let demoCatalogCache = null;
 
+  function usesField() { return session?.profile.role === "SPG" && !isDemo(); }
+
+  const field = createCampinaField({
+    api, redraw:render, resetSale:resetSaleDraft, notify:toast, escape:esc, format:number,
+    config:CFG, showModal, hideModal,
+    project:account => {
+      const shift = account.state;
+      data = { ...emptyData(), profile:session.profile, stores:account.stores, products:field.sellingProducts(),
+        activeCheckIn:shift && shift.phase !== "CLOSED" ? { checkInId:shift.shiftId, storeId:shift.config.storeId,
+          storeName:shift.config.storeName, address:shift.config.address, checkInAt:new Date(shift.startedAt).toISOString() } : null };
+    }
+  });
+
   async function loadDemoCatalog() {
     if (demoCatalogCache) return demoCatalogCache;
     try {
@@ -130,7 +143,9 @@
     const body = { action, ...payload };
     if (auth && requestSession?.token) body.token = requestSession.token;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 40000);
+    // On a weak uplink a 300 KiB JPEG expands to about 400 KiB in JSON.
+    const timeout = action === "fieldPhoto" ? 300000 : action === "fieldSetup" ? 120000 : 40000;
+    const timer = setTimeout(() => controller.abort(), timeout);
     let result;
     try {
       const response = await fetch(CFG.apiUrl, {
@@ -158,7 +173,7 @@
     if (!result.ok) {
       const error = new Error(result.message || "Permintaan tidak berhasil.");
       error.code = result.code || "REQUEST_FAILED";
-      if (auth && action !== "logout" && (error.code === "SESSION_EXPIRED" || (!result.code && /^Sesi .+login kembali/i.test(error.message)))) {
+      if (auth && !usesField() && action !== "logout" && (error.code === "SESSION_EXPIRED" || (!result.code && /^Sesi .+login kembali/i.test(error.message)))) {
         clearSession();
       }
       throw error;
@@ -233,9 +248,8 @@
       }
       saveSession({ token:auth.token, profile:auth.profile, loggedInAt:new Date().toISOString() });
       view = "home";
-      await refreshData(true);
-      render();
-      startPolling();
+      if (usesField()) { render(); await field.start(auth.profile); }
+      else { await refreshData(true); render(); startPolling(); }
       toast(`Selamat datang, ${auth.profile.name || auth.profile.username}.`, "success");
     } catch (error) {
       if (session) clearSession();
@@ -256,6 +270,7 @@
   }
 
   function clearSession() {
+    field.clear();
     stopPolling();
     saveSession(null);
     refreshSequence++;
@@ -273,6 +288,10 @@
   }
 
   function logout() {
+    if (usesField() && field.state()?.phase === "LUCKY") {
+      toast("Selesaikan Lucky Dip sebelum keluar.","error");
+      return;
+    }
     if (!isDemo() && session?.token) api("logout").catch(() => {});
     clearSession();
   }
@@ -411,10 +430,11 @@
   function appShell(content) {
     const profile = session.profile;
     const fieldLocked = (profile.role === "SPG" || profile.role === "TL") && !data.activeCheckIn;
-    const nav = fieldLocked ? [] : navForRole(profile.role);
+    const nav = fieldLocked || usesField() ? [] : navForRole(profile.role);
+    const showDock = nav.length || (usesField() && field.state()?.phase === "ACTIVE");
     const navHtml = nav.map(([key, icon, label]) => `<button class="nav-btn ${view === key ? "active" : ""}" data-view="${key}" aria-current="${view === key ? "page" : "false"}"><span class="nav-ico">${glyph(icon)}</span><span>${label}</span></button>`).join("");
     const userInitial = initials(profile.name || profile.username);
-    return `<div class="app-shell ${nav.length ? "has-dock" : ""}">
+    return `<div class="app-shell ${showDock ? "has-dock" : ""} ${usesField() ? "field-shell" : ""}">
       <header class="floating-header">
         <div class="brand"><img src="assets/brand/campina-logo.png" alt=""><strong>Campina POS</strong></div>
         <nav class="nav-list" aria-label="Navigasi utama">${navHtml}</nav>
@@ -426,7 +446,7 @@
       <main class="main">
         <div class="context-bar"><span>${esc(CFG.eventName || "Nataru 2026")} <span class="context-divider">/</span> ${fieldLocked ? "Check-in" : esc(ROLE_LABEL[profile.role] || profile.role)}</span><div class="live-pill"><span class="live-dot" aria-hidden="true"></span><span id="sync-label">${syncLabel()}</span></div></div>
         ${isDemo() ? `<div class="offline-banner"><strong>DEMO MODE</strong> — data tersimpan lokal di browser ini dan tidak dikirim ke Google Sheets / Drive. Hubungkan Apps Script dan matikan demoMode sebelum operasional.</div>` : ""}
-        <div class="offline-banner" id="connection-banner" ${navigator.onLine ? "hidden" : ""}>Koneksi terputus. Periksa jaringan sebelum mengirim transaksi.</div>
+        <div class="offline-banner" id="connection-banner" ${navigator.onLine ? "hidden" : ""}>${usesField() ? "Offline · aktivitas disimpan di perangkat dan disinkronkan saat jaringan kembali." : "Koneksi terputus. Periksa jaringan sebelum mengirim transaksi."}</div>
         <div id="view-root">${content}</div>
         <div class="footer-note">Sinkronisasi terakhir <span id="last-sync">${lastRefresh ? lastRefresh.toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}) : "—"}</span></div>
       </main>
@@ -441,7 +461,7 @@
     const previousPresence = $("#live-presence-scroll");
     const scrollTop = previousPresence?.scrollTop || 0;
     const scrollLeft = previousPresence?.scrollLeft || 0;
-    $("#app").innerHTML = appShell(fieldLocked ? checkinGate() : viewContent());
+    $("#app").innerHTML = appShell(usesField() ? field.render(salesEntryView) : fieldLocked ? checkinGate() : viewContent());
     const presence = $("#live-presence-scroll");
     if (presence) {
       presence.scrollTop = scrollTop;
@@ -662,7 +682,7 @@
 
   function posCanAdd(product) {
     const price = Number(product.price);
-    return isDemo() || (Number.isFinite(price) && price > 0);
+    return isDemo() || (Number.isFinite(price) && price > 0 && (!usesField() || field.available(product.sku) > 0));
   }
 
   function salesEntryView() {
@@ -692,13 +712,13 @@
           <span class="pos-cart-count"><b id="total-qty">${number(qty)}</b> unit</span>
         </div>
         <div id="product-lines" class="pos-cart-lines">${posCartLines(locked)}</div>
-        <div class="pos-totals"><div><span>Estimasi subtotal</span><small>Harga final mengikuti master harga.</small></div><strong id="total-amount">${money(amount)}</strong></div>
+        <div class="pos-totals"><div><span>Estimasi subtotal</span><small>Subtotal mengikuti harga outlet.</small></div><strong id="total-amount">${money(amount)}</strong></div>
         <div class="pos-evidence">
           <h3>Bukti pembelian</h3>
-          <div class="photo-box" id="receipt-preview">${receiptDataUrl ? `<img src="${esc(receiptDataUrl)}" alt="Foto struk"><b>Bukti struk siap dikirim</b>` : `<div class="photo-ico">${glyph("receipt")}</div><b>Foto struk wajib diunggah</b><small>Pastikan nominal dan detail terbaca.</small>`}
+          ${usesField() ? `<div id="receipt-preview">${field.photoField("SALE","receipt","Foto struk")}</div>` : `<div class="photo-box" id="receipt-preview">${receiptDataUrl ? `<img src="${esc(receiptDataUrl)}" alt="Foto struk"><b>Bukti struk siap dikirim</b>` : `<div class="photo-ico">${glyph("receipt")}</div><b>Foto struk wajib diunggah</b><small>Pastikan nominal dan detail terbaca.</small>`}
             ${readingReceipt ? "<small>Memproses foto…</small>" : ""}
             ${locked ? "" : `<label class="btn btn-light btn-sm">${receiptDataUrl ? "Ganti foto" : "Ambil / pilih foto"}<input id="receipt-file" type="file" accept="image/*" capture="environment" hidden></label>`}
-          </div>
+          </div>`}
         </div>
         <div class="field pos-note"><label for="sale-note">Catatan (opsional)</label><textarea id="sale-note" rows="2" maxlength="500" ${locked ? "disabled" : ""} placeholder="Catatan transaksi">${esc(saleNote)}</textarea></div>
         <button class="btn btn-primary btn-block" id="save-sale" type="submit" ${savingSale || readingReceipt || checkingOut || !qty ? "disabled" : ""}>${savingSale ? "Mengirim transaksi…" : pendingSale ? "Coba kirim ulang" : "Kirim transaksi untuk approval"}</button>
@@ -726,8 +746,9 @@
       const quantity = quantities.get(p.sku) || 0;
       const image = posPhoto(p.sourceUrl);
       const canOrder = posCanAdd(p);
+      const unavailable = Number(p.price) > 0 ? "Stok habis" : "Harga belum diatur";
       return `<button type="button" class="pos-tile ${quantity ? "is-ordered" : ""}" data-pos-product="${esc(p.sku)}"
-          aria-label="${esc(canOrder ? "Tambah " + p.name : p.name + ", harga belum diatur")}" ${locked || !canOrder ? "disabled" : ""}>
+          aria-label="${esc(canOrder ? "Tambah " + p.name : p.name + ", " + unavailable)}" ${locked || !canOrder ? "disabled" : ""}>
           <span class="pos-art">
             <span class="pos-photo-fallback" ${image ? "hidden" : ""} aria-hidden="true">${glyph("package")}</span>
             ${image ? `<img class="pos-product-photo" src="${image}" alt="" ${index >= 8 ? 'loading="lazy"' : ""} decoding="async">` : ""}
@@ -736,7 +757,7 @@
           <span class="pos-tile-details">
             <span class="pos-tile-sku">${esc(p.sku)}${p.packaging ? " · " + esc(p.packaging) : ""}</span>
             <span class="pos-tile-name">${esc(p.name)}</span>
-            <span class="pos-tile-bottom"><span>${Number(p.price) > 0 ? money(p.price) : "Harga belum diatur"}</span><span class="pos-add-icon">${glyph("plus")}</span></span>
+            <span class="pos-tile-bottom"><span>${canOrder && Number(p.price) > 0 ? money(p.price) : unavailable}</span><span class="pos-add-icon">${glyph("plus")}</span></span>
           </span>
         </button>`;
     }).join("");
@@ -769,6 +790,10 @@
       return false;
     }
     const product = data.products.find(entry => entry.sku === sku);
+    if (usesField() && qty > previous && qty > field.available(sku)) {
+      toast("Jumlah melebihi stok Selling tersedia.", "error");
+      return false;
+    }
     if (qty > previous && (!product || product.active === false || !posCanAdd(product))) return false;
     if (draftTotals().qty - previous + qty > 10000 || (!item && saleDraftItems.length >= 100)) {
       toast("Maksimal 100 SKU dan 10.000 unit per transaksi.", "error");
@@ -1036,6 +1061,7 @@
   async function submitSale(event) {
     event.preventDefault();
     if (savingSale || readingReceipt || checkingOut) return;
+    if (usesField()) return field.sale(saleDraftItems.map(item => ({ ...item })),saleNote);
     if (!navigator.onLine) return toast("Koneksi offline. Transaksi belum dapat dikirim.", "error");
     let payload = pendingSale;
     if (!payload) {
@@ -1131,7 +1157,7 @@
     hideModal(); modalRoot=document.createElement("div");modalRoot.className="modal-backdrop";modalRoot.innerHTML=`<section class="modal" role="dialog" aria-modal="true" aria-label="Dialog Campina POS"><div class="modal-handle" aria-hidden="true"></div>${content}</section>`;document.body.appendChild(modalRoot);
     modalRoot.addEventListener("click",e=>{if(e.target===modalRoot||e.target.closest("[data-modal-close]"))hideModal();});
   }
-  function hideModal(){if(modalRoot)modalRoot.remove();modalRoot=null;}
+  function hideModal(){field.stopCamera();if(modalRoot)modalRoot.remove();modalRoot=null;}
   function showEvidence(title, subtitle, dataUrl) {
     if (!/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) {
       return toast("Format bukti foto tidak valid.", "error");
@@ -1215,6 +1241,7 @@
     $("#submit-checkin")?.addEventListener("click", submitCheckin);
     const saleForm = $("#sale-form");
     if (saleForm) bindPointOfSale(saleForm);
+    if (usesField()) field.bind();
   }
 
   async function selectPhoto(event, kind) {
@@ -1260,6 +1287,7 @@
 
   async function handleAction(button) {
     const action=button.dataset.action;
+    if(action==="field-login") return clearSession();
     if(action==="logout") return logout();
     if(action==="checkout") return checkout();
     if (action === "refresh") {
@@ -1285,9 +1313,9 @@
   }
 
   function bindGlobalEvents() {
-    window.addEventListener("online", () => { updateSyncStatus(); poll(); });
-    window.addEventListener("offline", () => { updateSyncStatus(); toast("Koneksi terputus. Periksa jaringan.", "error"); });
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+    window.addEventListener("online", () => { updateSyncStatus(); if (usesField()) field.schedule(0); else poll(); });
+    window.addEventListener("offline", () => { updateSyncStatus(); if (!usesField()) toast("Koneksi terputus. Periksa jaringan.", "error"); });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (usesField()) field.schedule(0); else poll(); } });
     window.addEventListener("beforeinstallprompt",event=>{event.preventDefault();installPrompt=event;});
     document.addEventListener("click",async event=>{
       if(event.target.closest("#install-app")){if(!installPrompt)return toast("Gunakan menu browser → Install app / Add to Home Screen.");installPrompt.prompt();await installPrompt.userChoice;installPrompt=null;}
@@ -1298,7 +1326,8 @@
   }
 
   bindGlobalEvents(); registerPwa();
-  if(session) {
+  if(usesField()) { render(); field.start(session.profile); }
+  else if(session) {
     refreshData(true).then(()=>{render();startPolling();}).catch(error=>{toast(error.message||"Tidak dapat memuat data.","error");clearSession();});
   } else loginScreen();
 })();
