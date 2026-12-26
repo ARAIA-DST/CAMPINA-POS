@@ -4,7 +4,11 @@ async function createCampinaEvidencePhoto(frame, label, metadata, outletName, pe
   const date = new Intl.DateTimeFormat("id-ID", { dateStyle:"medium", timeStyle:"medium",timeZone:"Asia/Jakarta" }).format(new Date(metadata.at));
   const base = [date + " WIB · " + label, outletName + " · " + personName,
     "GPS " + metadata.lat.toFixed(6) + ", " + metadata.lng.toFixed(6)];
-  for (const width of [1280, 1080, 900, 760, 640]) {
+  const documentPhoto = /struk|nota|surat jalan/i.test(label);
+  const maxBytes = (documentPhoto ? 300 : 180) * 1024;
+  const widths = documentPhoto ? [1280,1080,900,760,640] : [1120,960,800,640];
+  const qualities = documentPhoto ? [.9,.8,.7,.58,.45] : [.82,.72,.62,.5,.4];
+  for (const width of widths) {
     const scale = Math.min(1,width / Math.max(frame.width,frame.height));
     canvas.width = Math.max(1,Math.round(frame.width * scale));
     canvas.height = Math.max(1,Math.round(frame.height * scale));
@@ -30,9 +34,9 @@ async function createCampinaEvidencePhoto(frame, label, metadata, outletName, pe
     ctx.fillRect(0,top,canvas.width,canvas.height-top);
     ctx.fillStyle = "#fff";
     watermark.forEach((text,i) => ctx.fillText(text,padding,top + padding + i*line,canvas.width - 2*padding));
-    for (const quality of [.9,.8,.7,.58,.45]) {
+    for (const quality of qualities) {
       const blob = await new Promise(resolve => canvas.toBlob(resolve,"image/jpeg",quality));
-      if (blob?.size >= 100 && blob.size <= 300*1024) return blob;
+      if (blob?.size >= 100 && blob.size <= maxBytes) return blob;
     }
   }
   throw new Error("Foto gagal dikompresi. Ambil ulang dengan pencahayaan yang cukup.");
@@ -52,6 +56,8 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   let running = false;
   let staging = false;
   let retryTimer;
+  let forceRefresh = false;
+  let luckyChoices = [];
   let stream;
   let addressCache = [];
   let archivePhotos = new Map();
@@ -128,6 +134,8 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     chosenStore = currentError = "";
     claimExpired = false;
     retryMs = 1500;
+    forceRefresh = false;
+    luckyChoices = [];
     addressCache = [];
     archivePhotos = new Map();
   }
@@ -185,6 +193,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     const updated = await write(owner, record => {
       const advanced = record.state?.shiftId !== localBefore?.shiftId || record.state?.seq !== localBefore?.seq;
       return { ...record, legacyShift:fresh.legacyShift, products:fresh.products,
+        batchedEvidence:fresh.batchedEvidence === true, manualLucky:fresh.manualLucky === true,
         stores:record.queue.length || advanced ? record.stores : fresh.stores,
         state:record.queue.length || advanced ? record.state : fresh.state };
     });
@@ -210,12 +219,19 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   }
 
   function updateStatus() {
+    const pill = document.getElementById("sync-label");
+    if (pill) {
+      const ready = navigator.onLine && Boolean(clock) && !pending() && !currentError;
+      pill.textContent = ready ? "SYNC AKTIF" : !navigator.onLine ? "OFFLINE" :
+        currentError ? "SYNC TERTUNDA" : pending() ? "MENYINKRONKAN" : "MENUNGGU SYNC";
+      pill.parentElement.dataset.sync = ready ? "ready" : navigator.onLine ? "waiting" : "offline";
+    }
     const target = document.getElementById("field-queue-status");
-    if (target) target.textContent = currentError || (pending() ? pending() + " aktivitas menunggu sinkronisasi" : "Semua aktivitas tersinkron");
+    if (target) target.textContent = currentError || (!account ? "Memuat penugasan…" : pending() ? pending() + " aktivitas menunggu sinkronisasi" : "Semua aktivitas tersinkron");
     const login = document.getElementById("field-login");
     if (login) login.hidden = !currentError.includes("login kembali");
     const retry = document.getElementById("field-retry");
-    if (retry) retry.hidden = !currentError && Boolean(clock);
+    if (retry) retry.hidden = !currentError && Boolean(clock) && !(state()?.phase === "LUCKY" && !account?.manualLucky);
   }
 
   async function drain() {
@@ -223,22 +239,40 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     const owner = profile.userId, mark = generation;
     running = true;
     try {
-      if (!clock || currentStamp() > clock.grant.issuedAt + 72*3600000) { await refresh(); if (mark !== generation) return; redraw(); }
-      // Yield between bounded batches so the UI can continue recording while requests are sent.
+      if (forceRefresh || !clock || currentStamp() > clock.grant.issuedAt + 72*3600000) {
+        forceRefresh = false;
+        await refresh();
+        if (mark !== generation) return;
+        if (!modalCameraOpen()) redraw();
+      }
+      // Keep commits sequential for the shift and upload a single activity's evidence together.
       for (let count = 0; pending() && count < 4 && !staging && navigator.onLine; count++) {
         const event = account.queue[0];
-        for (const [slot, metadata] of Object.entries(event.photos)) {
+        const manual = event.payload.luckyOutcomes !== undefined;
+        const entries = Object.entries(event.photos);
+        const batch = account.batchedEvidence && (manual || entries.length);
+        if (manual && !batch) throw new Error("Update backend diperlukan untuk menyinkronkan hasil Lucky Dip.");
+        const photos = await Promise.all(entries.map(async ([slot, metadata]) => {
           const photo = await read("photos", metadata.id);
-          if (mark !== generation) return;
           if (!photo || photo.owner !== owner) throw new Error("Foto lokal tidak tersedia. Periksa arsip pada perangkat asal.");
-          if (!photo.uploadedFor?.includes(event.id)) {
-            await api("fieldPhoto", { id:event.id, slot, photo:await readDataUrl(photo.blob) });
+          return [slot,photo,photo.uploadedFor?.includes(event.id) ? "" : await readDataUrl(photo.blob)];
+        }));
+        if (mark !== generation) return;
+        let result;
+        if (batch) {
+          const photoUploads = Object.fromEntries(photos.filter(([, ,url]) => url).map(([slot, ,url]) => [slot,url]));
+          result = await api("fieldCommitWithPhotos",{ ...event, photoUploads });
+        } else {
+          for (const [slot,photo,url] of photos) {
+            if (!url) continue;
+            await api("fieldPhoto",{ id:event.id, slot, photo:url });
             if (mark !== generation) return;
             photo.uploadedFor = [...(photo.uploadedFor || []),event.id];
             await write(owner, record => record, photo);
+            if (mark !== generation) return;
           }
+          result = await api("fieldCommit",event);
         }
-        const result = await api("fieldCommit", event);
         if (mark !== generation) return;
         if (result.id !== event.id) throw new Error("Konfirmasi backend tidak sesuai dengan antrean lokal.");
         const updated = await write(owner, record => ({
@@ -284,8 +318,16 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     </div>`;
   }
 
+  function modalCameraOpen() {
+    return Boolean(document.getElementById("field-video"));
+  }
+
+  function outletAddress() {
+    return (state()?.config.address || store()?.address || state()?.config.storeName || store()?.storeName || "").slice(0,130);
+  }
+
   function addressText(geo) {
-    const fallback = (state()?.config.address || store()?.address || state()?.config.storeName || store()?.storeName || "").slice(0,130);
+    const fallback = outletAddress();
     const nearby = addressCache.find(point => {
       const x = (point.lat-geo.lat)*111320, y = (point.lng-geo.lng)*111320*Math.cos(geo.lat*Math.PI/180);
       return x*x+y*y <= 10000;
@@ -381,7 +423,11 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
           if (!frame.width || !frame.height) throw new Error("Video kamera belum siap.");
           frame.getContext("2d").drawImage(video,0,0,frame.width,frame.height);
           const freshGps = performance.now() - captured <= 12000 ? geo : await automaticGps();
-          const metadata = { ...freshGps, at, clock:grant, address:await (freshGps === geo ? address : addressText(freshGps)) };
+          const resolvedAddress = await Promise.race([
+            freshGps === geo ? address : addressText(freshGps),
+            new Promise(resolve => setTimeout(() => resolve(outletAddress()),350))
+          ]);
+          const metadata = { ...freshGps, at, clock:grant, address:resolvedAddress };
           if (mark !== generation || !video.isConnected) return;
           const detail = state()?.config || store()?.program?.config;
           const blob = await createCampinaEvidencePhoto(frame,label,metadata,detail?.storeName || "",profile.name);
@@ -487,7 +533,8 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       Object.values(photos).forEach(photo => {
         if (previews.has(photo.id)) { URL.revokeObjectURL(previews.get(photo.id)); previews.delete(photo.id); }
       });
-      if (type === "SALE") resetSale();
+      if (type === "SALE") { luckyChoices = []; resetSale(); }
+      if (type === "LUCKY") luckyChoices = [];
       if (type === "CHECKIN" || type === "LUCKY" || type === "RESUME" || type === "REFILL") mode = "POS";
       project(account);
       redraw();
@@ -576,30 +623,31 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   }
 
   function luckyView() {
-    const current = state(), draw = rules.luckyPreview(current);
+    const current = state(), draw = rules.manualLuckyPreview(current);
     const refill = button("Refill gimmick",'data-field-mode="REFILL"');
     if (mode === "REFILL") return refillView();
+    if (!account.manualLucky) return section("Lucky Dip", "<p>Sinkronkan aplikasi untuk mencatat hasil Lucky Dip.</p>");
     if (draw.error) return section("Lucky Dip",`<p>${e(draw.error)}</p>${refill}`);
     if (!current.pending.eligible) return section("Lucky Dip", form("LUCKY","<p>Struk ini tidak memuat SKU promo. Tidak ada undian atau gimmick yang perlu dicatat.</p>","Kembali ke POS"));
-    const options = draw.available.map(key => `<option value="${e(key)}" data-stock="${draw.inventory[key]}">${e(rules.gifts[key])} · ${format(draw.inventory[key])} tersedia</option>`).join("");
-    const result = draw.wins.map((won,i) => won ? `<li class="field-draw-choice">
-      <label class="field"><span>Undian ${i+1} · Menang</span><select required name="giftChoice" data-lucky-gift aria-label="Gimmick undian ${i+1}">
-      <option value="">Pilih gimmick</option>${options}</select></label><span data-lucky-icon></span></li>`
-      : `<li><span>${i+1}. Belum beruntung</span></li>`).join("");
-    return section("Lucky Dip",form("LUCKY",`<p class="field-gift-summary">${giftIcon("sugarcone")}<span>${draw.wins.length} kesempatan Lucky Dip · ${draw.direct} Sugarcone bonus langsung</span></p>
-      <ul class="field-draws">${result}</ul>${photoField("LUCKY","gift","Foto bukti gimmick diterima konsumen")}`,"Simpan dan kembali ke POS") + refill);
+    const choices = [["no-prize","Belum beruntung"], ...draw.available.map(key => [key,`${rules.gifts[key]} · ${format(draw.inventory[key])} tersedia`])];
+    const result = Array.from({length:draw.count}, (_,i) => `<li class="field-draw-choice">
+      <label class="field"><span>Undian ${i+1}</span><select required name="giftChoice" data-lucky-gift aria-label="Hasil undian ${i+1}">
+      <option value="">Pilih hasil</option>${choices.map(([key,label]) => `<option value="${e(key)}" ${key === "no-prize" ? "" : `data-stock="${draw.inventory[key]}"`} ${luckyChoices[i] === key ? "selected" : ""}>${e(label)}</option>`).join("")}
+      </select></label><span data-lucky-icon>${giftIcon(luckyChoices[i])}</span></li>`).join("");
+    return section("Lucky Dip",form("LUCKY",`<p class="field-gift-summary">${giftIcon("sugarcone")}<span>${draw.count} kesempatan Lucky Dip · ${draw.direct} Sugarcone bonus langsung</span></p>
+      <p class="subhead">Catat hasil setiap undian yang sudah dilakukan di outlet.</p>
+      <ul class="field-draws">${result}</ul>${photoField("LUCKY","gift","Foto bukti aktivitas Lucky Dip")}`,"Simpan dan kembali ke POS") + refill);
   }
 
   function updateGiftChoices(form) {
     const selects = [...form.querySelectorAll("[data-lucky-gift]")];
+    luckyChoices = selects.map(select => select.value);
     const selected = new Map();
-    selects.forEach(select => {
-      if (select.value) selected.set(select.value, (selected.get(select.value) || 0) + 1);
-    });
+    for (const value of luckyChoices) selected.set(value, (selected.get(value) || 0) + 1);
     selects.forEach(select => {
       [...select.options].forEach(option => {
-        const stock = Number(option.dataset.stock);
-        option.disabled = Boolean(option.value && select.value !== option.value && (selected.get(option.value) || 0) >= stock);
+        option.disabled = option.hasAttribute("data-stock") && select.value !== option.value &&
+          (selected.get(option.value) || 0) >= Number(option.dataset.stock);
       });
       select.closest(".field-draw-choice").querySelector("[data-lucky-icon]").innerHTML = giftIcon(select.value);
     });
@@ -654,7 +702,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
         ["BREAK","Istirahat","clock"],["CLOSING","Closing","check"],["ARCHIVE","Arsip foto","camera"]];
       const menu = `<nav class="field-nav" aria-label="Aktivitas SPG">${controls.map(([key,label,glyph]) =>
         `<button type="button" class="btn ${mode === key ? "btn-primary" : "btn-light"}"
-          data-field-mode="${key}" aria-pressed="${mode === key}">${icon(glyph)} ${e(label)}</button>`).join("")}</nav>`;
+          data-field-mode="${key}" aria-pressed="${mode === key}">${icon(glyph)}<span>${e(label)}</span></button>`).join("")}</nav>`;
       if (mode === "SAMPLE") {
         const total = Object.values(current.sampling).reduce((sum,value)=>sum+value,0);
         body = section("Free Sampling",`<p>${format(total)} / 100 cup · 1 pack = 25 cup</p>` +
@@ -667,7 +715,17 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       else body = sale();
       body = menu + body;
     }
-    return strip() + (phase ? `<p class="field-phase">${e(phases[phase])} · ${e(current.config.storeName)}${current.config.workflowVersion ? " · " + (current.config.phonePolicy === "RESTRICTED" ? "Foto tertentu opsional" : "Foto wajib") : ""}</p>` : "") + body;
+    const outlet = current?.config || store()?.program?.config;
+    const checkin = mode === "CHECKIN" || !phase;
+    const heading = checkin ? "Check-in outlet" : phase === "ACTIVE" ? phases.ACTIVE : (outlet?.storeName || "Shift SPG");
+    if (!account) body = section("Penugasan SPG", currentError ? "" : '<div class="skeleton skeleton-wide" aria-hidden="true"></div>');
+    const hero = `<div class="page-head bento-dark field-hero"><div>
+      <h1>${e(heading)}</h1>${outlet ? `<p class="subhead">${heading !== outlet.storeName ? e(outlet.storeName) : e(phases[phase])}${outlet.kp ? " · " + e(outlet.kp) : ""}</p>` : ""}</div>
+      ${outlet?.workflowVersion ? `<span class="dark-chip">${icon("camera")}${outlet.phonePolicy === "RESTRICTED" ? "Foto tertentu opsional" : "Foto wajib"}</span>` : ""}
+      </div>`;
+    if (checkin) return `<div class="field-workspace">${strip()}<div class="field-split">${hero}${body}</div></div>`;
+    return `<div class="field-workspace">${hero}${strip()}${body}</div>`;
+
   }
 
   function bind() {
@@ -678,7 +736,12 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       if (!target) return;
       if (target.dataset.fieldCamera) camera(target.dataset.fieldCamera,target.dataset.fieldSlot);
       if (target.dataset.fieldMode && !staging) { mode = target.dataset.fieldMode; redraw(); }
-      if (target.hasAttribute("data-field-retry")) { currentError = ""; updateStatus(); schedule(0); }
+      if (target.hasAttribute("data-field-retry")) {
+        forceRefresh = !clock || (state()?.phase === "LUCKY" && !account?.manualLucky);
+        currentError = "";
+        updateStatus();
+        schedule(0);
+      }
       if (target.dataset.fieldSavePhoto) {
         const photo = archivePhotos.get(target.dataset.fieldSavePhoto);
         if (photo?.owner === profile?.userId) sharePhoto(photo);
@@ -703,7 +766,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       if (!type) return;
       event.preventDefault();
       const fields = new FormData(event.target);
-      const payload = type === "LUCKY" ? { giftChoices:fields.getAll("giftChoice") } : {};
+      const payload = type === "LUCKY" ? { luckyOutcomes:fields.getAll("giftChoice") } : {};
       fields.delete("giftChoice");
       for (const [key,value] of fields) {
         const [group,item] = key.split("/");
@@ -712,10 +775,12 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       }
       commit(type,payload);
     });
+    const luckyForm = root.querySelector("[data-field-form=LUCKY]");
+    if (luckyForm?.querySelector("[data-lucky-gift]")) updateGiftChoices(luckyForm);
     archive().catch(error => notify(error.message,"error"));
   }
 
-  return { clear,start,schedule,stopCamera,render,bind,photoField,sellingProducts,pending,canAbandonClaim:() => claimExpired,
+  return { clear,start,schedule,updateStatus,stopCamera,render,bind,photoField,sellingProducts,pending,canAbandonClaim:() => claimExpired,
     sale:(items,receipt) => commit("SALE",{ items, ...receipt }), available:sku => state()?.stock?.selling[sku] || 0,
     active:() => Boolean(profile), state };
 }

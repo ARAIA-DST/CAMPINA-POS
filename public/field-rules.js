@@ -75,6 +75,34 @@ const CampinaFieldRules = (() => {
     }
     return { draws, direct, inventory };
   }
+  function manualLuckyPreview(state) {
+    const direct = state.pending.eligible;
+    const inventory = { ...state.stock.gimmick };
+    if (direct > inventory.sugarcone) return { error:"Stok Sugarcone kurang. Catat refill sebelum menyelesaikan Lucky Dip." };
+    const available = Object.keys(gifts).filter(key => key !== "sugarcone" && inventory[key] > 0);
+    return { direct, count:Math.min(direct,10), available, inventory };
+  }
+
+  function manualLucky(state, outcomes) {
+    const preview = manualLuckyPreview(state);
+    if (preview.error) return preview;
+    const { direct, count, available, inventory } = preview;
+    if (!Array.isArray(outcomes) || outcomes.length !== count) {
+      return { error:"Pilih hasil setiap undian." };
+    }
+    inventory.sugarcone -= direct;
+    const draws = [];
+    for (const choice of outcomes) {
+      if (choice === "no-prize") { draws.push(""); continue; }
+      if (!available.includes(choice) || inventory[choice] <= 0) {
+        return { error:"Pilih gimmick yang tersedia atau Belum beruntung sesuai hasil undian." };
+      }
+      inventory[choice]--;
+      draws.push(choice);
+    }
+    return { direct, draws, inventory };
+  }
+
   function photoSlots(type, state) {
     if (type === "LUCKY" && !state?.pending?.eligible) return [];
     if (type === "SALE") return ["receipt","activity"];
@@ -151,7 +179,7 @@ const CampinaFieldRules = (() => {
       }
       case "LUCKY": {
         require(phase === "LUCKY", "Lucky Dip hanya tersedia setelah transaksi.");
-        const draw = lucky(s,p.giftChoices);
+        const draw = p.luckyOutcomes === undefined ? lucky(s,p.giftChoices) : manualLucky(s,p.luckyOutcomes);
         require(!draw.error, draw.error);
         s.stock.gimmick = draw.inventory;
         s.gifts.sugarcone += draw.direct;
@@ -240,5 +268,5 @@ const CampinaFieldRules = (() => {
       "", "*Promo Kompetitor :*", state.notes.promo, "", "*Issue :*", state.notes.issue
     ].map(clean).join("\n");
   }
-  return Object.freeze({ samples, gifts, categories, slots, photoSlots, requiredSlots, initialize, apply, lucky, luckyPreview, report });
+  return Object.freeze({ samples, gifts, categories, slots, photoSlots, requiredSlots, initialize, apply, lucky, luckyPreview, manualLuckyPreview, report });
 })();
