@@ -40,22 +40,40 @@ const CampinaFieldRules = (() => {
     }
     return positions[index % 30];
   }
-  function lucky(state) {
-    const eligible = state.pending.eligible;
+  function luckyPreview(state) {
+    const direct = state.pending.eligible;
     const inventory = { ...state.stock.gimmick };
+    if (direct > inventory.sugarcone) return { error:"Stok Sugarcone kurang. Catat refill sebelum menyelesaikan Lucky Dip." };
+    const wins = Array.from({ length:Math.min(direct, 10) }, (_, i) => winning(state.config.poolSeed,state.cursor + i));
+    const available = Object.keys(gifts).filter(key => key !== "sugarcone" && inventory[key] > 0);
+    const inventoryTotal = available.reduce((total,key) => total + inventory[key],0);
+    if (inventoryTotal < wins.filter(Boolean).length) {
+      return { error:"Stok gimmick undian kurang untuk hasil yang menang. Catat refill." };
+    }
+    return { direct, wins, available, inventory };
+  }
+  function lucky(state, choices) {
+    const preview = luckyPreview(state);
+    if (preview.error) return preview;
+    const { direct, wins, available, inventory } = preview;
+    if (choices !== undefined && (!Array.isArray(choices) || choices.length !== wins.filter(Boolean).length)) {
+      return { error:"Pilih satu gimmick untuk setiap hasil yang menang." };
+    }
     const draws = [];
-    if (eligible > inventory.sugarcone) return { error:"Stok Sugarcone kurang. Catat refill sebelum menyelesaikan Lucky Dip." };
-    inventory.sugarcone -= eligible;
-    for (let i = 0; i < Math.min(eligible, 10); i++) {
-      const index = state.cursor + i;
-      if (!winning(state.config.poolSeed, index)) { draws.push(""); continue; }
-      const available = Object.keys(gifts).filter(key => key !== "sugarcone" && inventory[key] > 0);
-      if (!available.length) return { error:"Ada linting hadiah, tetapi stok gimmick undian habis. Catat refill." };
-      const key = available[mix(state.config.poolSeed + "/gift/" + index) % available.length];
+    let choiceIndex = 0;
+    inventory.sugarcone -= direct;
+    for (let i = 0; i < wins.length; i++) {
+      if (!wins[i]) { draws.push(""); continue; }
+      const inStock = available.filter(key => inventory[key] > 0);
+      // Older offline events did not include a choice and keep their original assignment.
+      const key = choices === undefined
+        ? inStock[mix(state.config.poolSeed + "/gift/" + (state.cursor + i)) % inStock.length]
+        : choices[choiceIndex++];
+      if (!inStock.includes(key)) return { error:"Pilih gimmick yang masih tersedia. Periksa jumlah stok atau catat refill." };
       inventory[key]--;
       draws.push(key);
     }
-    return { draws, direct:eligible, inventory };
+    return { draws, direct, inventory };
   }
   function photoSlots(type, state) {
     if (type === "LUCKY" && !state?.pending?.eligible) return [];
@@ -133,7 +151,7 @@ const CampinaFieldRules = (() => {
       }
       case "LUCKY": {
         require(phase === "LUCKY", "Lucky Dip hanya tersedia setelah transaksi.");
-        const draw = lucky(s);
+        const draw = lucky(s,p.giftChoices);
         require(!draw.error, draw.error);
         s.stock.gimmick = draw.inventory;
         s.gifts.sugarcone += draw.direct;
@@ -222,5 +240,5 @@ const CampinaFieldRules = (() => {
       "", "*Promo Kompetitor :*", state.notes.promo, "", "*Issue :*", state.notes.issue
     ].map(clean).join("\n");
   }
-  return Object.freeze({ samples, gifts, categories, slots, photoSlots, requiredSlots, initialize, apply, lucky, report });
+  return Object.freeze({ samples, gifts, categories, slots, photoSlots, requiredSlots, initialize, apply, lucky, luckyPreview, report });
 })();

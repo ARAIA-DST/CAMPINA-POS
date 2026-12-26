@@ -1,3 +1,43 @@
+async function createCampinaEvidencePhoto(frame, label, metadata, outletName, personName) {
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  const date = new Intl.DateTimeFormat("id-ID", { dateStyle:"medium", timeStyle:"medium",timeZone:"Asia/Jakarta" }).format(new Date(metadata.at));
+  const base = [date + " WIB · " + label, outletName + " · " + personName,
+    "GPS " + metadata.lat.toFixed(6) + ", " + metadata.lng.toFixed(6)];
+  for (const width of [1280, 1080, 900, 760, 640]) {
+    const scale = Math.min(1,width / Math.max(frame.width,frame.height));
+    canvas.width = Math.max(1,Math.round(frame.width * scale));
+    canvas.height = Math.max(1,Math.round(frame.height * scale));
+    ctx.drawImage(frame,0,0,canvas.width,canvas.height);
+    const font = Math.max(14,Math.round(canvas.width * 0.024));
+    const line = Math.ceil(font * 1.32), padding = 7;
+    ctx.font = "600 " + font + "px sans-serif";
+    ctx.textBaseline = "top";
+    const lines = [];
+    let addressLine = "";
+    for (const word of metadata.address.split(/\s+/)) {
+      const next = addressLine ? addressLine + " " + word : word;
+      if (addressLine && ctx.measureText(next).width > canvas.width - 2*padding) {
+        lines.push(addressLine);
+        if (lines.length === 2) break;
+        addressLine = word;
+      } else addressLine = next;
+    }
+    if (addressLine && lines.length < 2) lines.push(addressLine);
+    const watermark = base.concat(lines);
+    const top = Math.max(0,canvas.height - line * watermark.length - 2*padding);
+    ctx.fillStyle = "rgba(0,0,0,.82)";
+    ctx.fillRect(0,top,canvas.width,canvas.height-top);
+    ctx.fillStyle = "#fff";
+    watermark.forEach((text,i) => ctx.fillText(text,padding,top + padding + i*line,canvas.width - 2*padding));
+    for (const quality of [.9,.8,.7,.58,.45]) {
+      const blob = await new Promise(resolve => canvas.toBlob(resolve,"image/jpeg",quality));
+      if (blob?.size >= 100 && blob.size <= 300*1024) return blob;
+    }
+  }
+  throw new Error("Foto gagal dikompresi. Ambil ulang dengan pencahayaan yang cukup.");
+}
+
 function createCampinaField({ api, redraw, project, resetSale, notify, escape, format, icon, config, showModal, hideModal }) {
   let database;
   let account;
@@ -283,47 +323,6 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     });
   }
 
-  async function compress(frame, label, metadata) {
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d");
-    const date = new Intl.DateTimeFormat("id-ID", { dateStyle:"medium", timeStyle:"medium",timeZone:"Asia/Jakarta" }).format(new Date(metadata.at));
-    const detail = state()?.config || store()?.program?.config;
-    const base = [date + " WIB · " + label, (detail?.storeName || "") + " · " + profile.name,
-      "GPS " + metadata.lat.toFixed(6) + ", " + metadata.lng.toFixed(6)];
-    for (const width of [1280, 1080, 900, 760, 640]) {
-      const scale = Math.min(1,width / Math.max(frame.width,frame.height));
-      canvas.width = Math.max(1,Math.round(frame.width * scale));
-      canvas.height = Math.max(1,Math.round(frame.height * scale));
-      ctx.drawImage(frame,0,0,canvas.width,canvas.height);
-      const font = Math.max(14,Math.round(canvas.width * 0.024));
-      const line = Math.ceil(font * 1.32), padding = 7;
-      ctx.font = "600 " + font + "px sans-serif";
-      ctx.textBaseline = "top";
-      const lines = [];
-      let addressLine = "";
-      for (const word of metadata.address.split(/\s+/)) {
-        const next = addressLine ? addressLine + " " + word : word;
-        if (addressLine && ctx.measureText(next).width > canvas.width - 2*padding) {
-          lines.push(addressLine);
-          if (lines.length === 2) break;
-          addressLine = word;
-        } else addressLine = next;
-      }
-      if (addressLine && lines.length < 2) lines.push(addressLine);
-      const watermark = base.concat(lines);
-      const top = Math.max(0,canvas.height - line * watermark.length - 2*padding);
-      ctx.fillStyle = "rgba(0,0,0,.82)";
-      ctx.fillRect(0,top,canvas.width,canvas.height-top);
-      ctx.fillStyle = "#fff";
-      watermark.forEach((text,i) => ctx.fillText(text,padding,top + padding + i*line,canvas.width - 2*padding));
-      for (const quality of [.9,.8,.7,.58,.45]) {
-        const blob = await new Promise(resolve => canvas.toBlob(resolve,"image/jpeg",quality));
-        if (blob?.size >= 100 && blob.size <= 300*1024) return blob;
-      }
-    }
-    throw new Error("Foto gagal dikompresi. Ambil ulang dengan pencahayaan yang cukup.");
-  }
-
   function download(photo) {
     const url = URL.createObjectURL(photo.blob);
     const link = document.createElement("a");
@@ -384,7 +383,8 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
           const freshGps = performance.now() - captured <= 12000 ? geo : await automaticGps();
           const metadata = { ...freshGps, at, clock:grant, address:await (freshGps === geo ? address : addressText(freshGps)) };
           if (mark !== generation || !video.isConnected) return;
-          const blob = await compress(frame,label,metadata);
+          const detail = state()?.config || store()?.program?.config;
+          const blob = await createCampinaEvidencePhoto(frame,label,metadata,detail?.storeName || "",profile.name);
           const photo = { id:crypto.randomUUID(), owner:profile.userId, type, label, metadata, blob };
           const updated = await write(profile.userId, record => ({
             ...record, locations:addressCache, drafts:{...record.drafts,[key]:{ id:photo.id,...metadata }}
@@ -576,14 +576,33 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   }
 
   function luckyView() {
-    const current = state(), draw = rules.lucky(current);
+    const current = state(), draw = rules.luckyPreview(current);
     const refill = button("Refill gimmick",'data-field-mode="REFILL"');
     if (mode === "REFILL") return refillView();
     if (draw.error) return section("Lucky Dip",`<p>${e(draw.error)}</p>${refill}`);
     if (!current.pending.eligible) return section("Lucky Dip", form("LUCKY","<p>Struk ini tidak memuat SKU promo. Tidak ada undian atau gimmick yang perlu dicatat.</p>","Kembali ke POS"));
-    const result = draw.draws.map((key,i) => `<li>${giftIcon(key)}<span>${i+1}. ${e(rules.gifts[key] || "Belum beruntung")}</span></li>`).join("");
-    return section("Lucky Dip",form("LUCKY",`<p class="field-gift-summary">${giftIcon("sugarcone")}<span>${draw.draws.length} kesempatan Lucky Dip · ${draw.direct} Sugarcone bonus langsung</span></p>
+    const options = draw.available.map(key => `<option value="${e(key)}" data-stock="${draw.inventory[key]}">${e(rules.gifts[key])} · ${format(draw.inventory[key])} tersedia</option>`).join("");
+    const result = draw.wins.map((won,i) => won ? `<li class="field-draw-choice">
+      <label class="field"><span>Undian ${i+1} · Menang</span><select required name="giftChoice" data-lucky-gift aria-label="Gimmick undian ${i+1}">
+      <option value="">Pilih gimmick</option>${options}</select></label><span data-lucky-icon></span></li>`
+      : `<li><span>${i+1}. Belum beruntung</span></li>`).join("");
+    return section("Lucky Dip",form("LUCKY",`<p class="field-gift-summary">${giftIcon("sugarcone")}<span>${draw.wins.length} kesempatan Lucky Dip · ${draw.direct} Sugarcone bonus langsung</span></p>
       <ul class="field-draws">${result}</ul>${photoField("LUCKY","gift","Foto bukti gimmick diterima konsumen")}`,"Simpan dan kembali ke POS") + refill);
+  }
+
+  function updateGiftChoices(form) {
+    const selects = [...form.querySelectorAll("[data-lucky-gift]")];
+    const selected = new Map();
+    selects.forEach(select => {
+      if (select.value) selected.set(select.value, (selected.get(select.value) || 0) + 1);
+    });
+    selects.forEach(select => {
+      [...select.options].forEach(option => {
+        const stock = Number(option.dataset.stock);
+        option.disabled = Boolean(option.value && select.value !== option.value && (selected.get(option.value) || 0) >= stock);
+      });
+      select.closest(".field-draw-choice").querySelector("[data-lucky-icon]").innerHTML = giftIcon(select.value);
+    });
   }
 
   function refillView() {
@@ -675,6 +694,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       row.querySelector("[data-opening-price-label]").hidden = !stocked;
     });
     root.addEventListener("change",event => {
+      if (event.target.matches("[data-lucky-gift]")) updateGiftChoices(event.target.form);
       if (event.target.id === "field-store") { chosenStore = event.target.value; redraw(); }
       if (event.target.id === "field-archive-date") archive().catch(error => notify(error.message,"error"));
     });
@@ -682,8 +702,10 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       const type = event.target.dataset.fieldForm;
       if (!type) return;
       event.preventDefault();
-      const payload = {};
-      for (const [key,value] of new FormData(event.target)) {
+      const fields = new FormData(event.target);
+      const payload = type === "LUCKY" ? { giftChoices:fields.getAll("giftChoice") } : {};
+      fields.delete("giftChoice");
+      for (const [key,value] of fields) {
         const [group,item] = key.split("/");
         if (item) (payload[group] ||= {})[item] = Number(value);
         else payload[group] = value;

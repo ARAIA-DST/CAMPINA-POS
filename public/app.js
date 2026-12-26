@@ -96,6 +96,8 @@
   let pollTimer = null;
   let lastRefresh = null;
   let modalRoot = null;
+  let teamCameraStream = null;
+  let teamPreviewUrl = "";
   let demoCatalogCache = null;
   const NATARU_TABS = [["Lucky Dip","basket"],["Sales","receipt"],["Sales Summary per KP","activity"],["Link Foto Evidence","camera"]];
   let nataruPage = { name:"Sales" };
@@ -166,7 +168,7 @@
     if (auth && requestSession?.token) body.token = requestSession.token;
     const controller = new AbortController();
     // On a weak uplink a 300 KiB JPEG expands to about 400 KiB in JSON.
-    const timeout = action === "fieldPhoto" ? 300000 : ["fieldSetup", "exportNataru", "reportNataru","teamDaily"].includes(action) ? 120000 : 40000;
+    const timeout = ["fieldPhoto","teamPhotoUpload"].includes(action) ? 300000 : ["fieldSetup", "exportNataru", "reportNataru","teamDaily"].includes(action) ? 120000 : 40000;
     const timer = setTimeout(() => controller.abort(), timeout);
     let result;
     try {
@@ -775,7 +777,8 @@
       <section class="card bento-card section-grid"><div class="card-head"><h2 class="card-title">Bukti foto per shift</h2></div>
         ${shifts.length ? shifts.map(shift => `<div class="list-row"><div class="list-info"><b>${esc(shift.name)} · ${esc(shift.outlet)}</b>
           <small>${shift.closed ? "Check-out selesai" : "Shift aktif"}${shift.phonePolicy === "RESTRICTED" ? " · Foto tertentu opsional" : ""}</small></div>
-          <button type="button" class="btn btn-light btn-sm" data-action="team-photos" data-shift="${esc(shift.id)}">Lihat foto</button></div>`).join("") : emptyState("Belum ada shift yang bisa ditampilkan.")}
+          <div class="team-shift-actions"><button type="button" class="btn btn-light btn-sm" data-action="team-photos" data-shift="${esc(shift.id)}">Lihat foto</button>
+          <button type="button" class="btn btn-primary btn-sm" data-action="team-photos" data-shift="${esc(shift.id)}" data-focus-upload>Input foto TL</button></div></div>`).join("") : emptyState("Belum ada shift yang bisa ditampilkan.")}
       </section>
       <section class="card bento-card section-grid"><div class="card-head"><h2 class="card-title">Laporan WhatsApp</h2>
         <span class="status-badge ${summary.sentAt ? "status-ok" : "status-pending"}">${summary.sentAt ? "Ditandai terkirim" : "Belum ditandai terkirim"}</span></div>
@@ -788,19 +791,172 @@
       </section>` : ""}`;
   }
 
+  function teamPhotoForm(gallery) {
+    if (!gallery.canUpload) return "<p>Form foto TL belum aktif. Hubungi pengelola aplikasi.</p>";
+    return `<form id="team-photo-upload" class="team-photo-upload">
+      <h3>Input Foto TL</h3>
+      <label class="field">Kategori bukti
+        <select id="team-photo-category" required>
+          <option value="">Pilih kategori foto</option>
+          ${gallery.groups.map(group => `<option value="${esc(group.key)}">${esc(group.label)}</option>`).join("")}
+        </select>
+      </label>
+      <video id="team-camera-video" autoplay muted playsinline hidden></video>
+      <img id="team-camera-preview" class="team-photo-image" alt="Pratinjau foto TL" hidden>
+      <p id="team-camera-status" role="status">Gunakan kamera dengan izin lokasi aktif.</p>
+      <div class="team-actions">
+        <button class="btn btn-light btn-sm" type="button" id="team-camera-open">${glyph("camera")} Buka kamera</button>
+        <button class="btn btn-light btn-sm" type="button" id="team-camera-shutter" hidden disabled>Ambil foto</button>
+        <button class="btn btn-primary btn-sm" type="submit" id="team-camera-save" disabled>Simpan foto TL</button>
+      </div></form>`;
+  }
+
+  function stopTeamCamera() {
+    teamCameraStream?.getTracks().forEach(track => track.stop());
+    teamCameraStream = null;
+  }
+
+  function clearTeamPreview() {
+    if (teamPreviewUrl) URL.revokeObjectURL(teamPreviewUrl);
+    teamPreviewUrl = "";
+  }
+
+  function bindTeamPhotoForm(gallery, galleryModal, reload) {
+    const form = $("#team-photo-upload",galleryModal);
+    if (!form) return;
+    const category = $("#team-photo-category",form), video = $("#team-camera-video",form);
+    const open = $("#team-camera-open",form), shutter = $("#team-camera-shutter",form), save = $("#team-camera-save",form);
+    const preview = $("#team-camera-preview",form), status = $("#team-camera-status",form);
+    const clockOpenedAt = performance.now();
+    let locationPromise, draft;
+
+    function resetPhoto() {
+      stopTeamCamera();
+      clearTeamPreview();
+      draft = null;
+      preview.hidden = video.hidden = shutter.hidden = true;
+      video.srcObject = null;
+      preview.removeAttribute("src");
+      shutter.disabled = save.disabled = true;
+      open.innerHTML = glyph("camera") + " Buka kamera";
+    }
+
+    category.addEventListener("change", () => {
+      resetPhoto();
+      status.textContent = "Buka kamera untuk kategori yang dipilih.";
+    });
+    open.addEventListener("click",async () => {
+      if (!category.reportValidity()) return;
+      if (!navigator.mediaDevices?.getUserMedia) {
+        status.textContent = "Gunakan browser HTTPS yang mendukung kamera.";
+        return;
+      }
+      resetPhoto();
+      open.disabled = category.disabled = true;
+      status.textContent = "Menyiapkan kamera dan GPS…";
+      locationPromise = getGeo().then(geo => ({ geo, received:performance.now() }), error => ({ error }));
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:{ideal:"environment"},width:{ideal:1280} },audio:false });
+        if (!form.isConnected) { stream.getTracks().forEach(track=>track.stop()); return; }
+        teamCameraStream = stream;
+        video.srcObject = stream;
+        video.hidden = false;
+        await video.play();
+        const { error } = await locationPromise;
+        if (!form.isConnected) return;
+        if (error) throw error;
+        status.textContent = "GPS terekam. Kamera siap.";
+        shutter.hidden = shutter.disabled = false;
+      } catch (error) {
+        if (form.isConnected) {
+          resetPhoto();
+          status.textContent = error.message || "Kamera belum bisa dibuka.";
+        }
+      } finally {
+        open.disabled = category.disabled = false;
+      }
+    });
+
+    shutter.addEventListener("click",async () => {
+      if (shutter.disabled || !form.isConnected) return;
+      shutter.disabled = open.disabled = category.disabled = true;
+      const frame = document.createElement("canvas");
+      try {
+        if (!video.videoWidth || !video.videoHeight) throw new Error("Tunggu sampai kamera siap.");
+        const scale = Math.min(1,1280 / Math.max(video.videoWidth,video.videoHeight));
+        frame.width = Math.round(video.videoWidth * scale);
+        frame.height = Math.round(video.videoHeight * scale);
+        frame.getContext("2d").drawImage(video,0,0,frame.width,frame.height);
+        const capturedAt = performance.now();
+        const initial = await locationPromise;
+        const geo = capturedAt - initial.received <= 12000 ? initial.geo : await getGeo();
+        const at = Math.floor(gallery.clock.issuedAt + capturedAt - clockOpenedAt);
+        const label = gallery.groups.find(group => group.key === category.value).label;
+        const blob = await createCampinaEvidencePhoto(frame,"TL · " + label,{...geo,at,address:""},
+          gallery.outlet,session?.profile.name || "");
+        if (!form.isConnected) return;
+        stopTeamCamera();
+        video.srcObject = null;
+        video.hidden = shutter.hidden = true;
+        draft = { evidenceId:crypto.randomUUID(), category:category.value, blob, geo, at };
+        teamPreviewUrl = URL.createObjectURL(blob);
+        preview.src = teamPreviewUrl;
+        preview.hidden = false;
+        save.disabled = false;
+        open.innerHTML = glyph("camera") + " Ambil ulang";
+        status.textContent = "Periksa pratinjau, lalu simpan.";
+      } catch (error) {
+        if (form.isConnected) status.textContent = error.message;
+        shutter.disabled = false;
+      } finally {
+        open.disabled = category.disabled = false;
+      }
+    });
+
+    form.addEventListener("submit",async event => {
+      event.preventDefault();
+      if (!draft || save.disabled) return;
+      save.disabled = category.disabled = open.disabled = true;
+      status.textContent = "Menyimpan foto ke shift SPG…";
+      const { blob, ...stamp } = draft;
+      try {
+        const photo = await new Promise((resolve,reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error("Foto gagal dibaca. Coba simpan lagi."));
+          reader.readAsDataURL(blob);
+        });
+        await api("teamPhotoUpload",{ shiftId:gallery.shiftId,...stamp,clock:gallery.clock,photo });
+        if (!form.isConnected) return;
+        resetPhoto();
+        toast("Foto TL tersimpan.","success");
+        status.textContent = "Foto TL tersimpan.";
+        await reload();
+      } catch (error) {
+        if (form.isConnected && error.code !== "SESSION_CHANGED") status.textContent = error.message;
+      } finally {
+        save.disabled = !draft;
+        category.disabled = open.disabled = false;
+      }
+    });
+  }
+
   async function showTeamPhotos(shiftId, button) {
     button.disabled = true;
     let gallery;
     try {
       gallery = await api("teamShiftPhotos",{shiftId});
       showModal(`<h2>Bukti foto · ${esc(gallery.name)}</h2><p>${esc(gallery.outlet)}</p>
+        ${teamPhotoForm(gallery)}
         <div id="team-photo-preview" aria-live="polite"></div>
         <div class="team-gallery">${gallery.groups.map(group => `<details class="team-summary-row">
           <summary><strong>${esc(group.label)}</strong> · ${number(group.photos.length)} foto${group.optional ? " · Opsional" : ""}</summary>
-          ${group.photos.length ? group.photos.map(photo => `<button type="button" class="btn btn-light btn-sm" data-team-photo="${esc(photo.id)}">${esc(photo.reference || (photo.at ? new Date(photo.at).toLocaleTimeString("id-ID",{timeZone:"Asia/Jakarta"}) + " WIB" : "Buka foto"))}</button>`).join(" ")
+          ${group.photos.length ? group.photos.map(photo => `<button type="button" class="btn btn-light btn-sm" data-team-photo="${esc(photo.id)}"><strong>${photo.source === "TL" ? "TL" : "SPG"}</strong> · ${esc(photo.reference || (photo.at ? new Date(photo.at).toLocaleTimeString("id-ID",{timeZone:"Asia/Jakarta"}) + " WIB" : "Buka foto"))}</button>`).join(" ")
             : `<p>${group.recorded ? "Aktivitas tercatat tanpa foto." : "Belum ada bukti yang tersinkron."}</p>`}
         </details>`).join("")}</div><div class="modal-actions"><button class="btn btn-light" data-modal-close>Tutup</button></div>`);
       const galleryModal = modalRoot;
+      bindTeamPhotoForm(gallery,galleryModal,() => showTeamPhotos(shiftId,button));
+      if (button.hasAttribute("data-focus-upload")) $("#team-photo-category",galleryModal)?.focus();
       galleryModal.addEventListener("click",async event => {
         const photoButton = event.target.closest("[data-team-photo]");
         if (!photoButton) return;
@@ -811,7 +967,9 @@
           const result = await api("teamPhoto",{shiftId,fileId:photo.id});
           if (!preview.isConnected) return;
           if (!/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(result.dataUrl)) throw new Error("Format bukti foto tidak valid.");
-          preview.innerHTML = `<img class="team-photo-image" alt="Bukti aktivitas SPG" src="${result.dataUrl}">${photo.address ? `<p>${esc(photo.address)}</p>` : ""}`;
+          preview.innerHTML = `<img class="team-photo-image" alt="Bukti aktivitas SPG" src="${result.dataUrl}">
+            <p>${esc(photo.source === "TL" ? "Diambil oleh TL" + (photo.by ? " · " + photo.by : "") : "Diambil oleh SPG")}</p>
+            ${photo.address ? `<p>${esc(photo.address)}</p>` : ""}`;
           preview.scrollIntoView({ block:"nearest" });
         } catch (error) {
           if (preview.isConnected && error.code !== "SESSION_CHANGED") toast(error.message,"error");
@@ -1185,8 +1343,7 @@
     const role = session.profile.role;
     const visible = role === "ADMIN" || role === "SUPERADMIN" || role === "CLIENT" ? data.sales : [];
     return `<div class="page-head bento-dark"><div><div class="eyebrow">ALL AREA SALES</div><h1>Sales transactions.</h1><p class="subhead">${visible.length} transaksi ditampilkan.</p></div>
-      <div class="nataru-report-actions"><button type="button" class="btn btn-yellow" data-view="nataru">${glyph("receipt")} Laporan SPG Nataru</button>
-      <button type="button" class="btn btn-line" data-action="export-csv">${glyph("download")} CSV transaksi mentah</button></div></div><section class="card bento-card"><div class="table-wrap" tabindex="0" aria-label="Tabel data, gulir untuk melihat kolom selengkapnya"><table><thead><tr><th>ID / Waktu</th><th>SPG</th><th>Outlet</th><th>Cluster</th><th>Qty</th><th>Nilai</th><th>Status</th><th>Bukti / Aksi</th></tr></thead><tbody>${visible.length?visible.map(s=>`<tr><td><strong>${esc(s.saleId)}</strong>${s.receiptNumber ? `<br><small>Nota ${esc(s.receiptNumber)}</small>` : ""}<br><small>${s.createdAt?new Date(s.createdAt).toLocaleString("id-ID"):""}</small></td><td>${esc(s.spgName||s.username)}</td><td>${esc(s.storeName||"—")}</td><td>${esc(s.tlCode||"—")}</td><td>${number(s.totalQty)}</td><td>${money(s.totalAmount)}</td><td>${statusBadge(s.status)}</td><td><div style="display:flex;gap:6px;flex-wrap:wrap">${s.receiptFileId||s.receiptDataUrl?`<button class="btn btn-light btn-sm" data-action="view-receipt" data-id="${esc(s.saleId)}">Lihat struk</button>`:"—"}</div></td></tr>`).join(""):`<tr><td colspan="8">${emptyState("Belum ada transaksi yang masuk.")}</td></tr>`}</tbody></table></div></section>`;
+      <button type="button" class="btn btn-yellow" data-view="nataru">${glyph("receipt")} Laporan SPG Nataru</button></div><section class="card bento-card"><div class="table-wrap" tabindex="0" aria-label="Tabel data, gulir untuk melihat kolom selengkapnya"><table><thead><tr><th>ID / Waktu</th><th>SPG</th><th>Outlet</th><th>Cluster</th><th>Qty</th><th>Nilai</th><th>Status</th><th>Bukti / Aksi</th></tr></thead><tbody>${visible.length?visible.map(s=>`<tr><td><strong>${esc(s.saleId)}</strong>${s.receiptNumber ? `<br><small>Nota ${esc(s.receiptNumber)}</small>` : ""}<br><small>${s.createdAt?new Date(s.createdAt).toLocaleString("id-ID"):""}</small></td><td>${esc(s.spgName||s.username)}</td><td>${esc(s.storeName||"—")}</td><td>${esc(s.tlCode||"—")}</td><td>${number(s.totalQty)}</td><td>${money(s.totalAmount)}</td><td>${statusBadge(s.status)}</td><td><div style="display:flex;gap:6px;flex-wrap:wrap">${s.receiptFileId||s.receiptDataUrl?`<button class="btn btn-light btn-sm" data-action="view-receipt" data-id="${esc(s.saleId)}">Lihat struk</button>`:"—"}</div></td></tr>`).join(""):`<tr><td colspan="8">${emptyState("Belum ada transaksi yang masuk.")}</td></tr>`}</tbody></table></div></section>`;
   }
   function productsView() {
     const products = data.products || [];
@@ -1387,7 +1544,13 @@
     hideModal(); modalRoot=document.createElement("div");modalRoot.className="modal-backdrop";modalRoot.innerHTML=`<section class="modal" role="dialog" aria-modal="true" aria-label="Dialog Campina POS"><div class="modal-handle" aria-hidden="true"></div>${content}</section>`;document.body.appendChild(modalRoot);
     modalRoot.addEventListener("click",e=>{if(e.target===modalRoot||e.target.closest("[data-modal-close]"))hideModal();});
   }
-  function hideModal(){field.stopCamera();if(modalRoot)modalRoot.remove();modalRoot=null;}
+  function hideModal(){
+    field.stopCamera();
+    stopTeamCamera();
+    clearTeamPreview();
+    if (modalRoot) modalRoot.remove();
+    modalRoot = null;
+  }
   function showEvidence(title, subtitle, dataUrl) {
     if (!/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) {
       return toast("Format bukti foto tidak valid.", "error");
@@ -1421,7 +1584,7 @@
     const demo = isDemo();
     return `<div class="page-head bento-dark">
       <div><h1 id="nataru-title" tabindex="-1">Laporan SPG Nataru</h1>
-      <p class="subhead">Data dari transaksi dan aktivitas yang sudah disinkronkan.</p></div>
+      <p class="subhead">Unduh data yang sudah tersinkron dalam satu file Excel berisi empat tab.</p></div>
       <button type="button" class="btn btn-line" data-view="transactions">Kembali ke Transaksi</button>
     </div>
     <section class="card bento-card nataru-report" aria-labelledby="nataru-title">
@@ -1430,8 +1593,7 @@
       </div>
       <div class="nataru-report-actions">
         <button type="button" class="btn btn-light" data-nataru-load ${demo ? "disabled" : ""}>${glyph("refresh")} Perbarui</button>
-        <button type="button" class="btn btn-light" data-action="export-nataru" data-format="csv" ${demo ? "disabled" : ""}>${glyph("download")} Unduh CSV tab ini</button>
-        <button type="button" class="btn btn-primary" data-action="export-nataru" data-format="xlsx" ${demo ? "disabled" : ""}>${glyph("download")} Unduh Excel</button>
+        <button type="button" class="btn btn-primary" data-action="export-nataru" ${demo ? "disabled" : ""}>${glyph("download")} Unduh Excel</button>
       </div>
       <div id="nataru-grid">${nataruGrid()}</div>
       <dialog id="nataru-detail" class="modal nataru-detail" aria-labelledby="nataru-detail-title"></dialog>
@@ -1552,31 +1714,9 @@
     if (isDemo()) return;
     button.disabled = true;
     try {
-      const { name, mime, text, base64 } = await api("exportNataru", {
-        format:button.dataset.format, report:nataruPage.name
-      });
-      const content = base64 ? Uint8Array.from(atob(base64), byte => byte.charCodeAt(0)) : text;
+      const { name, mime, base64 } = await api("exportNataru", { format:"xlsx" });
+      const content = Uint8Array.from(atob(base64), byte => byte.charCodeAt(0));
       downloadReport(name, content, mime);
-    } catch (error) {
-      if (error.code !== "SESSION_CHANGED") toast(error.message, "error");
-    } finally {
-      button.disabled = false;
-    }
-  }
-
-  async function exportCsv(button) {
-    const header = ["saleId","createdAt","username","spgName","storeName","tlCode","totalQty","totalAmount","status"];
-    button.disabled = true;
-    try {
-      const rows = isDemo() ? data.sales.map(sale => header.map(key => sale[key])) : await api("exportSales");
-      const field = value => {
-        const input = String(value ?? "");
-        const safe = typeof value === "string" && /^(?:[\t\r\n]|[\s\u0000-\u001f]*[=+@-])/.test(input) ? "'" + input : input;
-        return '"' + safe.replace(/"/g, '""') + '"';
-      };
-      const csv = [header, ...rows].map(row => row.map(field).join(",")).join("\r\n");
-      downloadReport(`campina-pos-transactions-${new Date().toISOString().slice(0, 10)}.csv`,
-        "\ufeff" + csv, "text/csv;charset=utf-8");
     } catch (error) {
       if (error.code !== "SESSION_CHANGED") toast(error.message, "error");
     } finally {
@@ -1700,7 +1840,6 @@
       return;
     }
     if(action==="export-nataru") return exportNataru(button);
-    if(action==="export-csv") return exportCsv(button);
   }
 
   function bindGlobalEvents() {
