@@ -1,10 +1,10 @@
 /* Network-first app shell. Operational API responses and photos bypass this cache. */
 const CACHE_PREFIX = "campina-pos-shell-";
 const SCOPE = self.registration.scope;
-const CACHE_NAME = `${CACHE_PREFIX}v12:${SCOPE}`;
+const CACHE_NAME = `${CACHE_PREFIX}v13:${SCOPE}`;
 const SHELL = new Set([
-  "./", "./index.html", "./404.html", "./styles.css", "./app.js", "./config.js",
-  "./manifest.webmanifest", "./product-media.js", "./field-rules.js", "./field-ui.js", "./assets/fonts/plus-jakarta-sans-latin.woff2",
+  "./", "./index.html", "./LogIn/", "./LogIn/index.html", "./404.html", "./styles.css", "./app.js", "./config.js",
+  "./manifest.webmanifest", "./LogIn/manifest.webmanifest", "./product-media.js", "./field-rules.js", "./field-ui.js", "./assets/fonts/plus-jakarta-sans-latin.woff2",
   "./assets/icons/icon-192.png", "./assets/icons/icon-512.png",
   "./assets/brand/campina-logo.png", "./assets/og/campina-pos-og.jpg",
   "./assets/gimmicks/sugarcone.webp", "./assets/gimmicks/creamBag.webp", "./assets/gimmicks/mangkok.webp",
@@ -12,6 +12,8 @@ const SHELL = new Set([
   "./assets/gimmicks/magnet.webp", "./assets/gimmicks/koper.webp"
 ].map(path => new URL(path, SCOPE).href));
 const INDEX = new URL("./index.html", SCOPE).href;
+const DESK_URL = new URL("./LogIn/", SCOPE);
+const DESK_WITHOUT_SLASH = new URL("./LogIn", SCOPE).pathname;
 const NOT_FOUND = new URL("./404.html", SCOPE).href;
 const PRODUCT_ART_DIR = new URL("./assets/products/", SCOPE).href;
 const CONFIG = new URL("./config.js", SCOPE).href;
@@ -58,7 +60,11 @@ self.addEventListener("fetch", event => {
   const request = event.request;
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
-  if (SHELL.has(url.href)) {
+  if (request.mode === "navigate" && url.pathname === DESK_WITHOUT_SLASH) {
+    const destination = new URL(DESK_URL.href);
+    destination.search = url.search;
+    event.respondWith(Response.redirect(destination.href, 302));
+  } else if (SHELL.has(url.href)) {
     event.respondWith(networkFirst(request));
   } else if (url.href.startsWith(PRODUCT_ART_DIR) && /^CMP-\d{3}\.webp$/.test(url.href.slice(PRODUCT_ART_DIR.length))) {
     event.respondWith(productArtwork(request));

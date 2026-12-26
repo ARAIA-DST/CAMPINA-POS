@@ -62,6 +62,12 @@
     { sku:"CMP-030", name:"Happy Cow Cup", price:0, packaging:"Cup", segment:"Impulse / Retail", sourceUrl:"https://www.campina.co.id/products/happy-cow-cup", active:true }
   ];
 
+  const DESK_ENTRY = document.body.dataset.campinaEntry === "desk";
+  const DESK_ROLES = ["TL","CLIENT","ADMIN","SUPERADMIN"];
+  const OUTLET_SESSION_KEY = "campina_pos_session";
+  const DESK_SESSION_KEY = "campina_pos_desk_session";
+  const SESSION_KEY = DESK_ENTRY ? DESK_SESSION_KEY : OUTLET_SESSION_KEY;
+
   let session = readSession();
   const emptyData = () => ({ stores:[], products:[], sales:[], team:[], users:[], audit:[], liveCheckIns:[], dashboard:null, activeCheckIn:null, profile:null });
   let data = emptyData();
@@ -91,13 +97,13 @@
   let lastRefresh = null;
   let modalRoot = null;
   let demoCatalogCache = null;
-  const NATARU_TABS = ["Lucky Dip", "Sales", "Sales Summary per KP", "Link Foto Evidence"];
+  const NATARU_TABS = [["Lucky Dip","basket"],["Sales","receipt"],["Sales Summary per KP","activity"],["Link Foto Evidence","camera"]];
   let nataruPage = { name:"Sales" };
 
   function usesField() { return session?.profile.role === "SPG" && !isDemo(); }
 
   const field = createCampinaField({
-    api, redraw:render, resetSale:resetSaleDraft, notify:toast, escape:esc, format:number,
+    api, redraw:render, resetSale:resetSaleDraft, notify:toast, escape:esc, format:number, icon:glyph,
     config:CFG, showModal, hideModal,
     project:account => {
       const shift = account.state;
@@ -124,12 +130,24 @@
   }
 
   function readSession() {
-    try { return JSON.parse(sessionStorage.getItem("campina_pos_session") || "null"); } catch { return null; }
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null");
+      if (!DESK_ENTRY) return saved?.profile?.role === "SPG" ? saved : null;
+      if (DESK_ROLES.includes(saved?.profile?.role)) return saved;
+      // Move an existing desk login from the shared session key used by older releases.
+      const previous = JSON.parse(sessionStorage.getItem(OUTLET_SESSION_KEY) || "null");
+      if (DESK_ROLES.includes(previous?.profile?.role)) {
+        sessionStorage.setItem(DESK_SESSION_KEY, JSON.stringify(previous));
+        sessionStorage.removeItem(OUTLET_SESSION_KEY);
+        return previous;
+      }
+      return null;
+    } catch { return null; }
   }
   function saveSession(value) {
     session = value;
-    if (value) sessionStorage.setItem("campina_pos_session", JSON.stringify(value));
-    else sessionStorage.removeItem("campina_pos_session");
+    if (value) sessionStorage.setItem(SESSION_KEY, JSON.stringify(value));
+    else sessionStorage.removeItem(SESSION_KEY);
   }
   function isDemo() { return !CFG.apiUrl && CFG.demoMode === true; }
   function toast(message, type = "") {
@@ -207,7 +225,6 @@
   function saveDemoState(state) { localStorage.setItem("campina_pos_demo_state", JSON.stringify(state)); }
 
   const outletCredentialKey = "campina_outlet_device";
-  let loginMode = "spg";
   let outletTimer;
   let selectedAvailability = 0;
 
@@ -340,33 +357,25 @@
           </div>
           <div class="login-message">
             <span class="dark-chip">${esc(CFG.eventName || "Nataru 2026")}</span>
-            <h1>Operasional penjualan lapangan</h1>
-            <p>Pilih outlet untuk check-in, catat penjualan, dan lihat laporan tim.</p>
+            <h1>${DESK_ENTRY ? "Monitoring penjualan Campina" : "Operasional penjualan lapangan"}</h1>
+            <p>${DESK_ENTRY ? "Buka laporan dan pantau aktivitas outlet sesuai akses akun." : "Pilih outlet untuk check-in dan catat penjualan."}</p>
           </div>
         </section>
         <section class="login-panel bento-card">
-          <div class="login-role" role="group" aria-label="Akses aplikasi">
-            <button type="button" class="btn btn-light" data-login-mode="spg" aria-pressed="${loginMode === "spg"}">SPG</button>
-            <button type="button" class="btn btn-light" data-login-mode="team" aria-pressed="${loginMode === "team"}">TL / Client</button>
-          </div>
-          ${loginMode === "spg" ? outletLoginForm() : `<form class="login-form" id="login-form">
+          ${!DESK_ENTRY ? outletLoginForm() : `<form class="login-form" id="login-form">
             <div class="icon-well login-lock">${glyph("shield")}</div>
-            <h2>Masuk ke workspace</h2><p>Gunakan username dan password yang terdaftar.</p>
+            <h2>Masuk Client, TL, dan Admin</h2><p>Gunakan username dan password akun Anda.</p>
             <div class="field"><label for="username">Username</label><input id="username" name="username" autocomplete="username" minlength="8" maxlength="60" placeholder="Minimal 8 karakter" required></div>
             <div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" minlength="8" placeholder="Minimal 8 karakter" required></div>
             <button class="btn btn-primary btn-block" id="login-submit" type="submit">Masuk ke Campina POS ${glyph("arrow")}</button>
             <div class="login-loading skeleton" aria-hidden="true"></div>
-            ${!connected && isDemo() ? `<div class="demo-note"><b>Mode demo / preview</b><br>Username: <code>tl000123</code> · <code>client001</code><br>Password semua akun: <code>Campina2026</code></div>` : ""}
+            ${!connected && isDemo() ? `<div class="demo-note"><b>Mode demo / preview</b><br>Username: <code>tl000123</code> · <code>client001</code> · <code>admin123</code><br>Password semua akun: <code>Campina2026</code></div>` : ""}
             ${!connected && !isDemo() ? `<div class="demo-note">Aplikasi belum terhubung. Isi <code>apiUrl</code> di <code>config.js</code> dengan URL Apps Script Web App.</div>` : ""}
           </form>`}
+          <p class="login-route"><a href="${DESK_ENTRY ? "./" : "LogIn/"}">${DESK_ENTRY ? "Akses SPG" : "Akses Client, TL, dan Admin"}</a></p>
         </section>
       </main>`;
     stopOutletChoices();
-    $$("[data-login-mode]").forEach(button => button.addEventListener("click", () => {
-      if ($("#outlet-form")?.dataset.busy || $("#login-submit")?.disabled) return;
-      loginMode = button.dataset.loginMode;
-      loginScreen();
-    }));
     $("#login-form")?.addEventListener("submit", doLogin);
     const outletForm = $("#outlet-form");
     if (!outletForm || !CFG.apiUrl) return;
@@ -389,7 +398,7 @@
     try {
       let auth;
       if (isDemo()) {
-        const user = DEMO_USERS.find(x => ["TL","CLIENT","SUPERADMIN"].includes(x.role) && x.username === username && x.password === password);
+        const user = DEMO_USERS.find(x => DESK_ROLES.includes(x.role) && x.username === username && x.password === password);
         if (!user) throw new Error("Username atau password tidak sesuai.");
         auth = { token:"demo-"+username, profile:{ userId:username, username:user.username, name:user.name, role:user.role, teamCode:user.teamCode || "", assignedStoreIds:user.assignedStoreIds || [] } };
         const state = demoState();
@@ -397,10 +406,10 @@
       } else {
         auth = await api("login", { username, password }, false);
       }
+      if (!DESK_ROLES.includes(auth.profile?.role)) throw new Error("Gunakan halaman masuk SPG untuk memilih outlet.");
       saveSession({ token:auth.token, profile:auth.profile, loggedInAt:new Date().toISOString() });
       view = "home";
-      if (usesField()) { render(); await field.start(auth.profile); }
-      else { await enterDesk(); }
+      await enterDesk();
       toast(`Selamat datang, ${auth.profile.name || auth.profile.username}.`, "success");
     } catch (error) {
       if (session) clearSession();
@@ -1417,7 +1426,7 @@
     </div>
     <section class="card bento-card nataru-report" aria-labelledby="nataru-title">
       <div class="nataru-tabs" role="group" aria-label="Tab laporan">
-        ${NATARU_TABS.map(name => `<button type="button" class="btn btn-light" data-nataru-tab="${name}" aria-pressed="${name === nataruPage.name}">${name}</button>`).join("")}
+        ${NATARU_TABS.map(([name,icon]) => `<button type="button" class="btn btn-light" data-nataru-tab="${name}" aria-pressed="${name === nataruPage.name}">${glyph(icon)} ${name}</button>`).join("")}
       </div>
       <div class="nataru-report-actions">
         <button type="button" class="btn btn-light" data-nataru-load ${demo ? "disabled" : ""}>${glyph("refresh")} Perbarui</button>

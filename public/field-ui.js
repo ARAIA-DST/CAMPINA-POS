@@ -1,4 +1,4 @@
-function createCampinaField({ api, redraw, project, resetSale, notify, escape, format, config, showModal, hideModal }) {
+function createCampinaField({ api, redraw, project, resetSale, notify, escape, format, icon, config, showModal, hideModal }) {
   let database;
   let account;
   let profile;
@@ -631,9 +631,11 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     else if (phase === "BREAK") body = section("Istirahat",form("RESUME","<p>Shift dijeda. Lanjutkan untuk membuka POS dan Sampling.</p>","Lanjutkan shift"));
     else if (phase === "CHECKOUT") body = section("Check-out",form("CHECKOUT",photoField("CHECKOUT","selfie","Selfie check-out"),"Simpan check-out"));
     else {
-      const controls = [["POS","Input Sales"],["SAMPLE","Free Sampling"],["REFILL","Refill"],["BREAK","Istirahat"],["CLOSING","Closing"],["ARCHIVE","Arsip foto"]];
-      const menu = `<nav class="field-nav" aria-label="Aktivitas SPG">${controls.map(([key,label]) =>
-        button(label,`data-field-mode="${key}" aria-pressed="${mode === key}"`,mode === key ? "btn-primary" : "btn-light")).join("")}</nav>`;
+      const controls = [["POS","Input Sales","receipt"],["SAMPLE","Free Sampling","package"],["REFILL","Refill","plus"],
+        ["BREAK","Istirahat","clock"],["CLOSING","Closing","check"],["ARCHIVE","Arsip foto","camera"]];
+      const menu = `<nav class="field-nav" aria-label="Aktivitas SPG">${controls.map(([key,label,glyph]) =>
+        `<button type="button" class="btn ${mode === key ? "btn-primary" : "btn-light"}"
+          data-field-mode="${key}" aria-pressed="${mode === key}">${icon(glyph)} ${e(label)}</button>`).join("")}</nav>`;
       if (mode === "SAMPLE") {
         const total = Object.values(current.sampling).reduce((sum,value)=>sum+value,0);
         body = section("Free Sampling",`<p>${format(total)} / 100 cup · 1 pack = 25 cup</p>` +

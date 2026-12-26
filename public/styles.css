@@ -931,9 +931,9 @@ textarea { resize: vertical; }
   .nataru-table th:first-child { max-width: 112px; }
 }
 
-.login-role, .team-actions, .team-filter { display:flex; flex-wrap:wrap; gap:10px; }
-.login-role { margin-bottom:16px; }
-.login-role .btn[aria-pressed="true"] { background:var(--brand-dark); color:white; }
+.team-actions, .team-filter { display:flex; flex-wrap:wrap; gap:10px; }
+.login-route { width:min(100%, 392px); margin:12px auto 0; text-align:center; font-size:.8125rem; }
+.login-route a { color:var(--brand-dark); text-underline-offset:3px; }
 #outlet-status { min-height:1.3em; }
 .field-prices { display:grid; gap:8px; }
 .field-price-row {
