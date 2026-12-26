@@ -7,6 +7,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   let mode = "POS";
   let chosenStore = "";
   let currentError = "";
+  let claimExpired = false;
   let retryMs = 1500;
   let running = false;
   let staging = false;
@@ -18,7 +19,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   const rules = CampinaFieldRules;
   const phases = { OPENING:"Stok awal", ACTIVE:"Shift aktif", LUCKY:"Lucky Dip", BREAK:"Istirahat",
     CHECKOUT:"Check-out", CLOSED:"Shift selesai" };
-  const titles = { CHECKIN:"Selfie check-in", OPENING:"Stok awal", SALE:"Struk transaksi", LUCKY:"Bukti penyerahan gimmick",
+  const titles = { CHECKIN:"Selfie check-in", OPENING:"Stok awal", SALE:"Struk transaksi", SAMPLE:"Sampling Activity", LUCKY:"Bukti penyerahan gimmick",
     BREAK:"Selfie istirahat", REFILL:"Refill gimmick", CLOSING:"Stok akhir", CHECKOUT:"Selfie check-out" };
   const transient = new Set(["NETWORK","RETRY_SALE","SESSION_CHANGED"]);
   const pending = () => account?.queue.length || 0;
@@ -85,6 +86,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     running = staging = false;
     mode = "POS";
     chosenStore = currentError = "";
+    claimExpired = false;
     retryMs = 1500;
     addressCache = [];
     archivePhotos = new Map();
@@ -206,12 +208,16 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
         account = updated;
         currentError = "";
         retryMs = 1500;
-        updateStatus();
+        if (event.type === "CHECKIN" && profile.outletClaim) redraw();
+        else updateStatus();
       }
       if (pending() && !staging && mark === generation) schedule(250);
     } catch (error) {
       if (mark !== generation) return;
-      if (error.code === "SESSION_EXPIRED") currentError = "Sinkronisasi tertunda. Silakan login kembali saat online.";
+      if (error.code === "OUTLET_EXPIRED") {
+        claimExpired = true;
+        currentError = error.message;
+      } else if (error.code === "SESSION_EXPIRED") currentError = "Sinkronisasi tertunda. Silakan login kembali saat online.";
       else if (transient.has(error.code)) {
         currentError = "Koneksi belum stabil. Antrean tersimpan. Sinkronisasi akan dicoba kembali.";
         schedule(retryMs);
@@ -230,9 +236,10 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   function photoField(type, slot, label) {
     const ref = account?.drafts[draftKey(type, slot)];
     const preview = ref && previews.get(ref.id);
+    const required = rules.requiredSlots(type,state()).includes(slot);
     return `<div class="photo-box field-photo">
       ${preview ? `<img src="${preview}" alt="${e(label)}">` : ""}
-      <b>${e(label)}</b><small>${ref ? "Foto tersimpan di perangkat" : "Wajib diambil dari kamera"}</small>
+      <b>${e(label)}</b><small>${ref ? "Foto tersimpan di perangkat" : required ? "Foto wajib" : "Foto opsional"}</small>
       <button type="button" class="btn btn-light btn-sm" data-field-camera="${type}" data-field-slot="${e(slot)}">${ref ? "Ambil ulang" : "Buka kamera"}</button>
     </div>`;
   }
@@ -341,7 +348,8 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     }
     if (!navigator.mediaDevices?.getUserMedia) { notify("Kamera internal memerlukan browser dan koneksi HTTPS yang mendukung.","error"); return; }
     const key = draftKey(type, slot), mark = generation;
-    const label = titles[type] + (slot === "selfie" || slot === "receipt" || slot === "gift" ? "" : " · " + slot);
+    const label = slot === "activity" ? (type === "SALE" ? "Selling Activity" : "Sampling Activity") :
+      titles[type] + (slot === "selfie" || slot === "receipt" || slot === "gift" ? "" : " · " + slot);
     const locating = automaticGps().then(geo => ({ geo, captured:performance.now() }), error => ({ error }));
     stopCamera();
     showModal(`<h2>${e(label)}</h2><video id="field-video" autoplay muted playsinline></video><p id="field-camera-status" role="status">Menyiapkan kamera dan GPS…</p>
@@ -388,9 +396,9 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
           previews.set(photo.id, URL.createObjectURL(blob));
           if (/Android/i.test(navigator.userAgent)) download(photo);
           hideModal();
-          if (type === "SALE") {
+          if (type === "SALE" && slot === "receipt") {
             const preview = document.getElementById("receipt-preview");
-            if (preview) preview.innerHTML = photoField(type, slot, "Foto struk");
+            if (preview) preview.innerHTML = photoField(type, slot, "Foto nota pembelian");
           } else {
             const field = document.querySelector(`[data-field-camera="${type}"][data-field-slot="${slot}"]`);
             if (field) field.closest(".field-photo").outerHTML = photoField(type, slot, field.closest(".field-photo").querySelector("b").textContent);
@@ -413,6 +421,15 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
 
   async function commit(type, payload = {}) {
     if (staging || !profile || !account) return;
+    if (profile.outletClaim && type === "CHECKIN" && !navigator.onLine) {
+      notify("Sambungkan internet untuk mengonfirmasi outlet dan check-in.","error");
+      return;
+    }
+    if (type === "SALE" && state()?.config.workflowVersion &&
+        (!payload.receiptNumber || !payload.receiptTime || !payload.note?.trim())) {
+      notify("Lengkapi nomor nota, jam pembelian, dan catatan.","error");
+      return;
+    }
     if (!clock || currentStamp() > clock.grant.issuedAt + 72*3600000) {
       notify("Sinkronkan waktu server untuk menyimpan aktivitas.","error");
       schedule(0);
@@ -423,16 +440,21 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     try {
       const id = crypto.randomUUID();
       const photos = {};
-      const keys = rules.requiredSlots(type, initial).map(slot => {
-        const key = draftKey(type, slot);
+      const required = rules.requiredSlots(type,initial);
+      const keys = [];
+      for (const slot of rules.photoSlots(type,initial)) {
+        const key = draftKey(type,slot);
         const ref = account.drafts[key];
-        if (!ref) throw new Error("Lengkapi foto wajib untuk " + slot + ".");
-        photos[slot] = ref;
-        return key;
-      });
+        if (!ref && required.includes(slot)) {
+          const label = document.querySelector(`[data-field-camera="${type}"][data-field-slot="${slot}"]`)?.closest(".field-photo")?.querySelector("b")?.textContent;
+          throw new Error("Lengkapi " + (label || "foto " + slot) + ".");
+        }
+        if (ref) { photos[slot] = ref; keys.push(key); }
+      }
+      if (type === "OPENING" && initial?.config.workflowVersion) payload.prices ||= {};
       if (type === "CHECKIN") {
         const info = store();
-        if (!info?.program) throw new Error("Program harga, target, TL, dan SKU outlet belum dikonfigurasi.");
+        if (!info?.program) throw new Error("Konfigurasi target, Team Leader, dan SKU outlet belum lengkap.");
         const outlet = info.program.config;
         if (!Number.isFinite(outlet.latitude) || !Number.isFinite(outlet.longitude) ||
             Math.abs(outlet.latitude)>90 || Math.abs(outlet.longitude)>180 || (outlet.latitude===0 && outlet.longitude===0)) {
@@ -497,12 +519,28 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     return `<img class="field-gift-icon" src="assets/gimmicks/${key}.webp" width="40" height="40" alt="" decoding="async">`;
   }
 
-  function groupInputs(group, values, labels, showGiftIcons = group === "gimmick") {
+  function groupInputs(group, values, labels, showGiftIcons = group === "gimmick", hiddenKeys = new Set()) {
     return `<div class="field-count-grid">${Object.entries(values).map(([key,value]) =>
-      `<label class="field"> <span class="field-stock-label">${showGiftIcons ? giftIcon(key) : ""}${e(labels[key] || key)}</span>
+      `<label class="field" ${hiddenKeys.has(key) ? "hidden" : ""}> <span class="field-stock-label">${showGiftIcons ? giftIcon(key) : ""}${e(labels[key] || key)}</span>
         <input type="number" min="0" max="${["closing","cups"].includes(group) ? Number(value) : 1000000}" step="1"
           name="${e(group + "/" + key)}" value="${group === "closing" ? value : 0}" required inputmode="numeric">
       </label>`).join("")}</div>`;
+  }
+
+  function openingProducts(catalog, eligible) {
+    const renderRow = ([sku,item]) => `<div class="field-price-row" data-price-row>
+      <strong>${e(item.name)}</strong>
+      <label class="field"><span>Stok awal</span>
+        <input type="number" name="selling/${e(sku)}" value="0" min="0" max="1000000" step="1" required inputmode="numeric" data-opening-qty>
+      </label>
+      <label class="field" data-opening-price-label hidden><span>Harga jual per unit (Rp)</span>
+        <input type="number" name="prices/${e(sku)}" min="1" max="1000000000" step="1" inputmode="numeric" disabled data-opening-price>
+      </label></div>`;
+    const entries = Object.entries(catalog);
+    const focus = entries.filter(([sku]) => eligible.includes(sku)).map(renderRow).join("");
+    const other = entries.filter(([sku]) => !eligible.includes(sku)).map(renderRow).join("");
+    return `<p class="subhead">Biarkan 0 untuk produk yang tidak tersedia. Isi harga jual pada setiap produk yang memiliki stok.</p>
+      <div class="field-prices">${focus}</div>${other ? `<details class="field-more-products"><summary>Produk selling lainnya</summary><div class="field-prices">${other}</div></details>` : ""}`;
   }
 
   function stockView(type) {
@@ -514,8 +552,11 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       ["sampling",close ? "Sampling · cup ekuivalen" : "Sampling · pack", close ? current.stock.sampling : Object.fromEntries(Object.keys(rules.samples).map(key=>[key,0])),rules.samples],
       ["gimmick","Gimmick", close ? current.stock.gimmick : Object.fromEntries(Object.keys(rules.gifts).map(key=>[key,0])),rules.gifts]
     ];
+    const unused = new Set(Object.entries(current.config.catalog).filter(([,item])=>!item.price).map(([sku])=>sku));
     const content = groups.map(([key,label,values,labels]) => `<fieldset><legend>${e(label)}</legend>
-      ${groupInputs(close ? "closing" : "opening", values, labels, key === "gimmick").replaceAll(close ? 'name="closing/' : 'name="opening/', 'name="' + key + '/')}
+      ${!close && key === "selling" && current.config.workflowVersion
+        ? openingProducts(current.config.catalog,current.config.eligible)
+        : groupInputs(close ? "closing" : "opening", values, labels, key === "gimmick", close && key === "selling" && current.config.workflowVersion ? unused : new Set()).replaceAll(close ? 'name="closing/' : 'name="opening/', 'name="' + key + '/')}
       ${photoField(type,key,"Foto fisik " + key)}</fieldset>`).join("");
     const notes = close ? `<label class="field">Promo Kompetitor<textarea name="promo" maxlength="1000" required placeholder="Isi Tidak ada jika nihil"></textarea></label>
       <label class="field">Issue<textarea name="issue" maxlength="1000" required placeholder="Isi Tidak ada jika nihil"></textarea></label>` : "";
@@ -526,9 +567,11 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     if (!account) return section("Menyiapkan penugasan", "<p>Hubungkan aplikasi untuk mengambil akun, waktu server, dan konfigurasi outlet.</p>");
     if (account.legacyShift) return section("Shift versi sebelumnya", "<p>Shift lama harus diselesaikan sebelum memulai alur operasional baru.</p>");
     const options = account.stores.map(row => `<option value="${e(row.storeId)}" ${String(row.storeId) === chosenStore ? "selected" : ""}>${e(row.storeName)}</option>`).join("");
-    const body = `<label class="field">Outlet penugasan<select id="field-store">${options || '<option value="">Belum ada penugasan</option>'}</select></label>
-      <p class="subhead">GPS direkam otomatis saat kamera dibuka.</p>
-      ${store()?.program ? form("CHECKIN",photoField("CHECKIN","selfie","Selfie check-in"),"Simpan check-in") : "<p>Konfigurasi harga, target, TL, dan SKU belum lengkap untuk outlet ini.</p>"}`;
+    const selected = store()?.program?.config;
+    const outlet = profile?.outletClaim ? `<p><strong>${e(selected?.storeName || store()?.storeName || "")}</strong> · ${e(selected?.kp || "")}</p><p>${e(profile.name)}</p>`
+      : `<label class="field">Outlet penugasan<select id="field-store">${options || '<option value="">Belum ada penugasan</option>'}</select></label>`;
+    const body = outlet + `<p class="subhead">Ambil selfie dari lokasi outlet. GPS direkam otomatis.</p>
+      ${selected ? form("CHECKIN",photoField("CHECKIN","selfie","Selfie check-in"),"Simpan check-in") : "<p>Konfigurasi target, TL, dan SKU outlet belum lengkap.</p>"}`;
     return section("Check-in",body);
   }
 
@@ -572,13 +615,15 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     const current = state();
     const phase = current?.phase;
     let body;
-    if (phase === "CLOSED" && mode === "CHECKIN" || !phase) body = checkinView();
+    if (profile?.outletClaim && account?.queue.some(event => event.type === "CHECKIN")) {
+      body = section("Check-in", "<p>Menunggu konfirmasi check-in dari server. Stok awal akan terbuka otomatis.</p>");
+    } else if (phase === "CLOSED" && mode === "CHECKIN" || !phase) body = checkinView();
     else if (phase === "CLOSED") {
       const text = rules.report(current);
       body = mode === "ARCHIVE" ? archiveView() : section("Shift selesai",`<pre class="field-report">${e(text)}</pre>
         <a class="btn btn-primary" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">Buka WhatsApp</a>
         <p class="subhead">Pilih grup tujuan di WhatsApp, lalu kirim.</p>
-        ${button("Arsip foto",'data-field-mode="ARCHIVE"')} ${button("Shift baru",'data-field-mode="CHECKIN"')}`);
+        ${button("Arsip foto",'data-field-mode="ARCHIVE"')} ${profile?.outletClaim ? button("Selesai dan keluar",'data-action="logout"') : button("Shift baru",'data-field-mode="CHECKIN"')}`);
       if (mode === "ARCHIVE") body += button("Laporan WhatsApp",'data-field-mode="POS"');
     }
     else if (phase === "OPENING") body = stockView("OPENING");
@@ -592,7 +637,8 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       if (mode === "SAMPLE") {
         const total = Object.values(current.sampling).reduce((sum,value)=>sum+value,0);
         body = section("Free Sampling",`<p>${format(total)} / 100 cup · 1 pack = 25 cup</p>` +
-          form("SAMPLE",groupInputs("cups",current.stock.sampling,rules.samples),"Catat sampling"));
+          form("SAMPLE",groupInputs("cups",current.stock.sampling,rules.samples) +
+            photoField("SAMPLE","activity","Foto Sampling Activity"),"Catat sampling"));
       } else if (mode === "BREAK") body = section("Mulai istirahat",form("BREAK",photoField("BREAK","selfie","Selfie dan GPS istirahat"),"Mulai istirahat"));
       else if (mode === "CLOSING") body = stockView("CLOSING");
       else if (mode === "REFILL") body = refillView();
@@ -600,7 +646,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       else body = sale();
       body = menu + body;
     }
-    return strip() + (phase ? `<p class="field-phase">${e(phases[phase])} · ${e(current.config.storeName)}</p>` : "") + body;
+    return strip() + (phase ? `<p class="field-phase">${e(phases[phase])} · ${e(current.config.storeName)}${current.config.workflowVersion ? " · " + (current.config.phonePolicy === "RESTRICTED" ? "Foto tertentu opsional" : "Foto wajib") : ""}</p>` : "") + body;
   }
 
   function bind() {
@@ -616,6 +662,15 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
         const photo = archivePhotos.get(target.dataset.fieldSavePhoto);
         if (photo?.owner === profile?.userId) sharePhoto(photo);
       }
+    });
+    root.addEventListener("input",event => {
+      if (!event.target.matches("[data-opening-qty]")) return;
+      const row = event.target.closest("[data-price-row]");
+      const price = row.querySelector("[data-opening-price]");
+      const stocked = Number(event.target.value) > 0;
+      price.disabled = !stocked;
+      price.required = stocked;
+      row.querySelector("[data-opening-price-label]").hidden = !stocked;
     });
     root.addEventListener("change",event => {
       if (event.target.id === "field-store") { chosenStore = event.target.value; redraw(); }
@@ -636,7 +691,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     archive().catch(error => notify(error.message,"error"));
   }
 
-  return { clear,start,schedule,stopCamera,render,bind,photoField,sellingProducts,
-    sale:(items,note) => commit("SALE",{ items, note }), available:sku => state()?.stock?.selling[sku] || 0,
+  return { clear,start,schedule,stopCamera,render,bind,photoField,sellingProducts,pending,canAbandonClaim:() => claimExpired,
+    sale:(items,receipt) => commit("SALE",{ items, ...receipt }), available:sku => state()?.stock?.selling[sku] || 0,
     active:() => Boolean(profile), state };
 }

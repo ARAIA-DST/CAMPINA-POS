@@ -57,9 +57,17 @@ const CampinaFieldRules = (() => {
     }
     return { draws, direct:eligible, inventory };
   }
-  function requiredSlots(type, state) {
+  function photoSlots(type, state) {
     if (type === "LUCKY" && !state?.pending?.eligible) return [];
+    if (type === "SALE") return ["receipt","activity"];
+    if (type === "SAMPLE") return ["activity"];
     return slots[type] || [];
+  }
+  function requiredSlots(type, state) {
+    const available = photoSlots(type,state);
+    if (!state?.config.workflowVersion) return available.filter(slot => slot !== "activity");
+    const exempt = ["OPENING","SALE","LUCKY","SAMPLE","CLOSING"];
+    return state.config.phonePolicy === "RESTRICTED" && exempt.includes(type) ? [] : available;
   }
   function initialize(event, config) {
     require(event.type === "CHECKIN" && event.seq === 0 && event.shiftId === event.id, "Urutan check-in tidak valid.");
@@ -84,6 +92,17 @@ const CampinaFieldRules = (() => {
           sampling:counts(p.sampling, Object.keys(samples)),
           gimmick:counts(p.gimmick, Object.keys(gifts))
         };
+        if (s.config.workflowVersion) {
+          const stocked = Object.keys(s.stock.selling).filter(sku => s.stock.selling[sku] > 0);
+          require(p.prices && typeof p.prices === "object" && !Array.isArray(p.prices) &&
+            Object.keys(p.prices).length === stocked.length, "Isi harga jual setiap produk yang memiliki stok.");
+          Object.values(s.config.catalog).forEach(product => { product.price = 0; });
+          stocked.forEach(sku => {
+            const price = p.prices[sku];
+            require(Number.isSafeInteger(price) && price > 0 && price <= 1e9, "Harga jual wajib diisi untuk " + s.config.catalog[sku].name + ".");
+            s.config.catalog[sku].price = price;
+          });
+        }
         Object.keys(samples).forEach(key => { s.stock.sampling[key] = qty(s.stock.sampling[key], 40000) * 25; });
         s.phase = "ACTIVE";
         break;
@@ -192,7 +211,9 @@ const CampinaFieldRules = (() => {
       "*DAILY REPORT SELLING EVENT CAMPINA NATARU PERIODE 2026/2027*", "", "*" + date + "*", "",
       "Nama SPG : " + conf.spgName, "Nama Store : " + conf.storeName, "Jam Kerja : " + conf.workHours, "Nama TL : " + conf.tlName, "",
       "Target : Rp " + number(conf.target), "Pencapaian : Rp " + number(total), "Ach : " + number(total / conf.target * 100) + " %", "",
-      "*Note :*", "*Pembelian 1 pcs Take Home (Lucky Dip)*", "- Harga normal : Rp " + number(conf.normalPrice), "- Harga promo : Rp " + number(conf.promoPrice), "",
+      "*Note :*", "*Pembelian 1 pcs Take Home (Lucky Dip)*",
+      ...(conf.normalPrice ? ["- Harga normal : Rp " + number(conf.normalPrice)] : []),
+      ...(conf.promoPrice ? ["- Harga promo : Rp " + number(conf.promoPrice)] : []), "",
       "*Selling Campina Take Home :*", ...(entries.length ? entries.map(line => line.name + " : " + number(line.qty) + " pcs x Rp " + number(line.price) + " = Rp " + number(line.qty * line.price)) : ["0 pcs"]),
       "", "Total Selling Qty : " + number(totalQty) + " pcs", "Total Selling Value : Rp " + number(total), "",
       "*Sampling per/day : " + number(cup) + " cup*", "", "*Produk Sample Keluar :*",
@@ -201,5 +222,5 @@ const CampinaFieldRules = (() => {
       "", "*Promo Kompetitor :*", state.notes.promo, "", "*Issue :*", state.notes.issue
     ].map(clean).join("\n");
   }
-  return Object.freeze({ samples, gifts, categories, slots, requiredSlots, initialize, apply, lucky, report });
+  return Object.freeze({ samples, gifts, categories, slots, photoSlots, requiredSlots, initialize, apply, lucky, report });
 })();
