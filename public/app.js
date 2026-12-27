@@ -74,6 +74,8 @@
   const emptyData = () => ({ stores:[], products:[], sales:[], team:[], users:[], audit:[], liveCheckIns:[], dashboard:null, activeCheckIn:null, profile:null });
   let data = emptyData();
   let view = "home";
+  let renderedSession;
+  let deskViewLoad;
   let fullDeskData = false;
   const tablePages = new Map();
   let installPrompt = null;
@@ -93,6 +95,7 @@
   let locating = false;
   let refreshSequence = 0;
   let refreshCount = 0;
+  const outletRenewals = new WeakMap();
   let syncError = false;
   let receiptDataUrl = "";
   let selfieDataUrl = "";
@@ -197,10 +200,19 @@
   }
 
   function refreshDeskView() {
-    const next = view;
-    if (!lastRefresh || (needsFullDeskData() && !fullDeskData)) {
-      refreshData(true).catch(() => {}).finally(() => { if (session && next === view && !modalRoot) render(); });
-    }
+    if (!session || (lastRefresh && (!needsFullDeskData() || fullDeskData))) return;
+    const requestSession = session;
+    if (deskViewLoad?.session === requestSession) return;
+    const load = deskViewLoad = { session:requestSession, overview:view === "home" };
+    refreshData(true).then(() => {
+      if (session !== requestSession) return;
+      if (deskViewLoad === load) deskViewLoad = null;
+      if (view !== "nataru" && !modalRoot) render();
+      if (load.overview && needsFullDeskData() && !fullDeskData) refreshDeskView();
+    }).catch(() => {
+      if (deskViewLoad === load) deskViewLoad = null;
+      if (session === requestSession && view !== "nataru" && !modalRoot) render();
+    });
   }
 
   function openView(key, push = true) {
@@ -211,7 +223,7 @@
     render();
     if (view === "nataru") {
       $("#nataru-title")?.focus({preventScroll:true});
-      if (!nataruPage.report || nataruPage.loading) loadNataru(nataruPage.name,nataruPage.page);
+      if (!nataruPage.report && !nataruPage.loading) loadNataru(nataruPage.name,nataruPage.page);
     } else if (DESK_ENTRY && session?.profile.role !== "TL") refreshDeskView();
   }
 
@@ -262,10 +274,18 @@
       const error = new Error(result.message || "Permintaan tidak berhasil.");
       error.code = result.code || "REQUEST_FAILED";
       if (auth && retrySession && requestSession?.credential && error.code === "SESSION_EXPIRED") {
-        const renewed = await api("outletResume",requestSession.credential,false);
-        if (session !== requestSession) throw Object.assign(new Error("Sesi telah berganti."),{code:"SESSION_CHANGED"});
-        requestSession.token = renewed.token;
-        saveSession(requestSession);
+        if (requestSession.token === body.token) {
+          let renewal = outletRenewals.get(requestSession);
+          if (!renewal) {
+            renewal = api("outletResume",requestSession.credential,false).then(renewed => {
+              if (session !== requestSession) throw Object.assign(new Error("Sesi telah berganti."),{code:"SESSION_CHANGED"});
+              requestSession.token = renewed.token;
+              saveSession(requestSession);
+            }).finally(() => outletRenewals.delete(requestSession));
+            outletRenewals.set(requestSession,renewal);
+          }
+          await renewal;
+        }
         return api(action,payload,true,false);
       }
       if (auth && !usesField() && action !== "logout" && (error.code === "SESSION_EXPIRED" || (!result.code && /^Sesi .+login kembali/i.test(error.message)))) {
@@ -293,6 +313,7 @@
   const outletCredentialKey = "campina_outlet_device";
   let outletTimer;
   let selectedAvailability = 0;
+  let outletLookup;
 
   function storedOutletCredential() {
     try { return JSON.parse(localStorage.getItem(outletCredentialKey) || "null"); }
@@ -317,24 +338,32 @@
   }
 
   async function loadAvailableOutlets(form, clear = false) {
-    if (!form?.isConnected || !CFG.apiUrl || (!clear && form.dataset.busy)) return;
+    if (!form?.isConnected || !CFG.apiUrl || (!clear && (form.dataset.busy || document.activeElement === form.outlet))) return;
     const kp = form.kp.value;
+    if (!clear && outletLookup?.form === form && outletLookup.kp === kp) return;
     const sequence = ++selectedAvailability;
     if (clear || !kp) {
       form.outlet.replaceChildren(new Option(kp ? "Memuat outlet…" : "Pilih KP terlebih dahulu",""));
       form.outlet.disabled = true;
     }
     if (!kp) { $("#outlet-status").textContent = ""; return; }
+    const lookup = outletLookup = { form, kp };
     try {
       const result = await api("outletChoices", { kp }, false);
       if (!form.isConnected || sequence !== selectedAvailability || form.kp.value !== kp) return;
+      if (!clear && (form.dataset.busy || document.activeElement === form.outlet)) return;
       const selected = form.outlet.value;
-      form.outlet.replaceChildren(new Option("Pilih outlet",""), ...result.outlets.map(outlet => new Option(outlet.name,outlet.id)));
+      const options = [...form.outlet.options];
+      const unchanged = options.length === result.outlets.length + 1 && options[0].text === "Pilih outlet" &&
+        result.outlets.every((outlet,i) => options[i+1].value === outlet.id && options[i+1].text === outlet.name);
+      if (!unchanged) form.outlet.replaceChildren(new Option("Pilih outlet",""), ...result.outlets.map(outlet => new Option(outlet.name,outlet.id)));
       form.outlet.value = result.outlets.some(outlet => outlet.id === selected) ? selected : "";
       form.outlet.disabled = !result.outlets.length;
       $("#outlet-status").textContent = result.outlets.length ? "" : "Semua outlet di KP ini sedang digunakan.";
     } catch (error) {
       if (form.isConnected && sequence === selectedAvailability) $("#outlet-status").textContent = error.message;
+    } finally {
+      if (outletLookup === lookup) outletLookup = null;
     }
   }
 
@@ -361,7 +390,7 @@
     } catch (error) {
       if (!form.isConnected) return;
       $("#outlet-status").textContent = error.message;
-      if (["OUTLET_TAKEN","REQUEST_FAILED","OUTLET_EXPIRED"].includes(error.code)) localStorage.removeItem(outletCredentialKey);
+      if (["OUTLET_TAKEN","REQUEST_FAILED","OUTLET_EXPIRED","FIELD_PHOTO_LOCATION"].includes(error.code)) localStorage.removeItem(outletCredentialKey);
       else $("#outlet-resume").hidden = !storedOutletCredential();
       button.disabled = !!storedOutletCredential();
       button.textContent = "Lanjut foto check-in";
@@ -451,7 +480,7 @@
     $("#outlet-resume").addEventListener("click",event => resumeOutlet(event.currentTarget));
     loadOutletGroups();
     outletTimer = setInterval(() => {
-      if (!document.hidden && navigator.onLine) loadAvailableOutlets(outletForm);
+      if (!document.hidden && navigator.onLine && outletForm.kp.value && !storedOutletCredential()) loadAvailableOutlets(outletForm);
     },10000);
   }
 
@@ -709,7 +738,7 @@
         </div>
       </header>
       <main class="main">
-        <div class="context-bar"><span>${esc(CFG.eventName || "Nataru 2026")} <span class="context-divider">/</span> ${fieldLocked ? "Check-in" : esc(ROLE_LABEL[profile.role] || profile.role)}</span><div class="live-pill" role="status"><span class="live-dot" aria-hidden="true"></span><span id="sync-label">${syncLabel()}</span></div></div>
+        <div class="context-bar"><span>${esc(CFG.eventName || "Nataru 2026")} <span class="context-divider">/</span> <span id="workspace-role">${fieldLocked ? "Check-in" : esc(ROLE_LABEL[profile.role] || profile.role)}</span></span><div class="live-pill" role="status"><span class="live-dot" aria-hidden="true"></span><span id="sync-label">${syncLabel()}</span></div></div>
         ${isDemo() ? `<div class="offline-banner"><strong>DEMO MODE</strong> — data tersimpan lokal di browser ini dan tidak dikirim ke Google Sheets / Drive. Hubungkan Apps Script dan matikan demoMode sebelum operasional.</div>` : ""}
         <div class="offline-banner" id="connection-banner" ${navigator.onLine ? "hidden" : ""}>${usesField() ? "Offline · aktivitas disimpan di perangkat dan disinkronkan saat jaringan kembali." : "Koneksi terputus. Periksa jaringan sebelum mengirim transaksi."}</div>
         <div id="view-root">${content}</div>
@@ -722,18 +751,39 @@
   function render() {
     if (!session) return loginScreen();
     const role = session.profile.role;
+    const fieldMode = usesField();
     const fieldLocked = role === "SPG" && !data.activeCheckIn;
     const previousPresence = $("#live-presence-scroll");
     const scrollTop = previousPresence?.scrollTop || 0;
     const scrollLeft = previousPresence?.scrollLeft || 0;
-    $("#app").innerHTML = appShell(usesField() ? field.render(salesEntryView) : fieldLocked ? checkinGate() : viewContent());
+    const content = fieldMode ? field.render(salesEntryView) : fieldLocked ? checkinGate() : viewContent();
+    const workspace = $("#view-root");
+    if (workspace && renderedSession === session && (fieldMode || role !== "SPG")) {
+      workspace.innerHTML = content;
+      if (fieldMode) {
+        $(".app-shell").classList.toggle("has-dock",field.state()?.phase === "ACTIVE");
+        $("#workspace-role").textContent = fieldLocked ? "Check-in" : ROLE_LABEL[role] || role;
+      } else {
+        const current = view === "nataru" ? "transactions" : view;
+        $$(".nav-list [data-view], .mobile-nav [data-view]").forEach(button => {
+          const selected = button.dataset.view === current;
+          button.classList.toggle("active",selected);
+          button.setAttribute("aria-current",selected ? "page" : "false");
+        });
+      }
+      bindAppEvents(workspace);
+    } else {
+      $("#app").innerHTML = appShell(content);
+      renderedSession = session;
+      bindAppEvents();
+    }
     const presence = $("#live-presence-scroll");
     if (presence) {
       presence.scrollTop = scrollTop;
       presence.scrollLeft = scrollLeft;
     }
     updateSyncStatus();
-    bindAppEvents();
+    if (fieldMode) field.updateStatus();
   }
 
   function renderExecutive() {
@@ -1940,8 +1990,8 @@
     $$("[data-action]",root).forEach(button => button.addEventListener("click", () => handleAction(button)));
   }
 
-  function bindAppEvents() {
-    bindViewControls(document);
+  function bindAppEvents(root = document) {
+    bindViewControls(root);
     const accountForm = $("#create-desk-user");
     if (accountForm) bindUserManagement(accountForm);
     $$("[data-table-page]").forEach(button => button.addEventListener("click", () => {
@@ -2026,7 +2076,7 @@
 
   async function handleAction(button) {
     const action=button.dataset.action;
-    if(action==="field-login") return clearSession();
+    if(action==="field-login") return field.canAbandonClaim() ? logout() : clearSession();
     if(action==="logout") return logout();
     if(action==="checkout") return checkout();
     if (action === "refresh") {
