@@ -103,6 +103,22 @@ const CampinaFieldRules = (() => {
     return { direct, draws, inventory };
   }
 
+  function validLocation(geo) {
+    return Boolean(geo && Number.isFinite(geo.lat) && Number.isFinite(geo.lng) &&
+      Math.abs(geo.lat) <= 90 && Math.abs(geo.lng) <= 180 &&
+      Number.isFinite(geo.accuracy) && geo.accuracy >= 0 && geo.accuracy <= 20000);
+  }
+
+  function outletDistance(outlet, geo) {
+    const { latitude, longitude } = outlet;
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        Math.abs(latitude) > 90 || Math.abs(longitude) > 180 || (latitude === 0 && longitude === 0)) return NaN;
+    const rad = value => value * Math.PI / 180;
+    const a = Math.sin(rad(geo.lat-latitude)/2)**2 +
+      Math.cos(rad(geo.lat))*Math.cos(rad(latitude))*Math.sin(rad(geo.lng-longitude)/2)**2;
+    return 2*6371000*Math.asin(Math.min(1,Math.sqrt(a)));
+  }
+
   function photoSlots(type, state) {
     if (type === "LUCKY" && !state?.pending?.eligible) return [];
     if (type === "SALE") return ["receipt","activity"];
@@ -268,5 +284,5 @@ const CampinaFieldRules = (() => {
       "", "*Promo Kompetitor :*", state.notes.promo, "", "*Issue :*", state.notes.issue
     ].map(clean).join("\n");
   }
-  return Object.freeze({ samples, gifts, categories, slots, photoSlots, requiredSlots, initialize, apply, lucky, luckyPreview, manualLuckyPreview, report });
+  return Object.freeze({ samples, gifts, categories, slots, validLocation, outletDistance, photoSlots, requiredSlots, initialize, apply, lucky, luckyPreview, manualLuckyPreview, report });
 })();
