@@ -432,7 +432,7 @@
           ${!DESK_ENTRY ? outletLoginForm() : `<form class="login-form" id="login-form">
             <div class="icon-well login-lock">${glyph("shield")}</div>
             <h2>Masuk Client, TL, dan Admin</h2><p>Gunakan username dan password akun Anda.</p>
-            <div class="field"><label for="username">Username</label><input id="username" name="username" autocomplete="username" minlength="8" maxlength="60" placeholder="Minimal 8 karakter" required></div>
+            <div class="field"><label for="username">Username</label><input id="username" name="username" autocomplete="username" minlength="4" maxlength="60" placeholder="Minimal 4 karakter" required></div>
             <div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" minlength="8" placeholder="Minimal 8 karakter" required></div>
             <button class="btn btn-primary btn-block" id="login-submit" type="submit">Masuk ke Campina POS ${glyph("arrow")}</button>
             <div class="login-loading skeleton" aria-hidden="true"></div>
@@ -460,7 +460,7 @@
     const form = event.currentTarget;
     const username = form.username.value.trim();
     const password = form.password.value;
-    if (username.length < 8 || password.length < 8) return toast("Username dan password minimal 8 karakter.", "error");
+    if (username.length < 4 || password.length < 8) return toast("Username minimal 4 karakter dan password minimal 8 karakter.", "error");
     const button = $("#login-submit"); button.disabled = true; button.textContent = "Memverifikasi…";
     try {
       let auth;
@@ -1486,8 +1486,8 @@
         <p class="subhead">Akun ini digunakan di halaman LogIn. SPG masuk melalui pilihan KP dan outlet.</p>
         <form id="create-desk-user" class="account-form">
           <label class="field">Nama lengkap<input name="name" required minlength="2" maxlength="100"></label>
-          <label class="field">Username<input name="username" required minlength="8" maxlength="60" pattern="[A-Za-z0-9._\\-]{8,60}" autocomplete="off"><small>8–60 karakter. Gunakan huruf, angka, titik, underscore, atau tanda hubung.</small></label>
-          <label class="field">Password awal<input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"><small>Minimal 12 karakter.</small></label>
+          <label class="field">Username<input name="username" required minlength="4" maxlength="60" pattern="[A-Za-z0-9._\\-]{4,60}" autocomplete="off"><small>4–60 karakter. Gunakan huruf, angka, titik, underscore, atau tanda hubung.</small></label>
+          <label class="field">Password awal<input name="password" type="password" required minlength="8" maxlength="256" autocomplete="new-password"><small>Minimal 8 karakter.</small></label>
           <label class="field">Role<select name="role" required><option value="">Pilih role</option><option value="TL">Team Leader</option><option value="CLIENT">Client</option><option value="ADMIN">Admin</option></select></label>
           <label class="field" id="desk-user-team" hidden>Kode TL<input name="teamCode" disabled maxlength="100"><small>Gunakan kode dari kolom tlCode di sheet Stores.</small></label>
           <button class="btn btn-primary" type="submit">Tambah user</button>
