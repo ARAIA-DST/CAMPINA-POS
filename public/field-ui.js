@@ -3,7 +3,8 @@ async function createCampinaEvidencePhoto(frame, label, metadata, outletName, pe
   const ctx = canvas.getContext("2d");
   const date = new Intl.DateTimeFormat("id-ID", { dateStyle:"medium", timeStyle:"medium",timeZone:"Asia/Jakarta" }).format(new Date(metadata.at));
   const base = [date + " WIB · " + label, outletName + " · " + personName,
-    "GPS " + metadata.lat.toFixed(6) + ", " + metadata.lng.toFixed(6)];
+    CampinaFieldRules.validLocation(metadata)
+      ? "GPS " + metadata.lat.toFixed(6) + ", " + metadata.lng.toFixed(6) : "GPS tidak terekam"];
   const documentPhoto = /struk|nota|surat jalan/i.test(label);
   const maxBytes = (documentPhoto ? 300 : 180) * 1024;
   const widths = documentPhoto ? [1280,1080,900,760,640] : [1120,960,800,640];
@@ -53,6 +54,10 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   let currentError = "";
   let claimExpired = false;
   let retryMs = 1500;
+  let retryAfter = 0;
+  let syncBlocked = false;
+  let setupRequest;
+  let lastSync;
   let running = false;
   let staging = false;
   let retryTimer;
@@ -61,6 +66,8 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   let stream;
   let addressCache = [];
   let archivePhotos = new Map();
+  let recoverCheckout = "";
+  const boundRoots = new WeakSet();
   const previews = new Map();
   const rules = CampinaFieldRules;
   const phases = { OPENING:"Stok awal", ACTIVE:"Shift aktif", LUCKY:"Lucky Dip", BREAK:"Istirahat",
@@ -133,7 +140,11 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     mode = "POS";
     chosenStore = currentError = "";
     claimExpired = false;
+    recoverCheckout = "";
     retryMs = 1500;
+    retryAfter = 0;
+    syncBlocked = false;
+    setupRequest = lastSync = null;
     forceRefresh = false;
     luckyChoices = [];
     addressCache = [];
@@ -148,7 +159,8 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       const close = value => { channel.port1.close(); resolve(value); };
       const timeout = setTimeout(() => close(null), 400);
       channel.port1.onmessage = event => { clearTimeout(timeout); close(event.data); };
-      worker.postMessage(message,[channel.port2]);
+      try { worker.postMessage(message,[channel.port2]); }
+      catch { clearTimeout(timeout); close(null); }
     });
   }
 
@@ -164,15 +176,17 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       chosenStore = String(account?.stores[0]?.storeId || "");
       if (account) { project(account); redraw(); }
       navigator.storage?.persist?.().catch(() => {});
-      if (navigator.onLine) await refresh();
-      else if (!account) currentError = "Login awal dan data penugasan memerlukan koneksi.";
-      else {
+      if (account) {
         const held = await workerClock({ kind:"field-clock-get", owner:person.userId });
         if (mark !== generation) return;
-        if (held) clock = { grant:held.grant, started:performance.now()-held.elapsed };
-        else currentError = "Aktivitas lokal tersedia. Sinkronkan waktu server sebelum mengambil foto baru.";
+        if (held && !clock) clock = { grant:held.grant, started:performance.now()-held.elapsed };
       }
-      if (mark === generation) { redraw(); schedule(0); }
+      if (navigator.onLine) {
+        forceRefresh = true;
+        schedule();
+      } else if (!account) currentError = "Login awal dan data penugasan memerlukan koneksi.";
+      else if (!clock) currentError = "Aktivitas lokal tersedia. Sinkronkan waktu server sebelum mengambil foto baru.";
+      updateStatus();
     } catch (error) {
       if (mark !== generation) return;
       currentError = error.message;
@@ -181,7 +195,15 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     }
   }
 
-  async function refresh() {
+  function refresh() {
+    if (!setupRequest) {
+      const task = loadSetup().finally(() => { if (setupRequest === task) setupRequest = null; });
+      setupRequest = task;
+    }
+    return setupRequest;
+  }
+
+  async function loadSetup() {
     const mark = generation;
     const owner = profile.userId;
     const startTime = performance.now();
@@ -198,15 +220,23 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
         state:record.queue.length || advanced ? record.state : fresh.state };
     });
     if (mark !== generation) return;
+    const needsRedraw = !account || account.state?.shiftId !== updated.state?.shiftId ||
+      account.state?.seq !== updated.state?.seq || account.manualLucky !== updated.manualLucky ||
+      account.legacyShift !== updated.legacyShift ||
+      (!updated.state && JSON.stringify(account.stores) !== JSON.stringify(updated.stores));
     account = updated;
     if (!account.stores.some(row => String(row.storeId) === chosenStore)) chosenStore = String(account.stores[0]?.storeId || "");
     currentError = "";
+    lastSync = new Date();
     project(account);
+    return needsRedraw;
   }
 
   function schedule(delay = 0) {
     clearTimeout(retryTimer);
-    if (profile && navigator.onLine) retryTimer = setTimeout(drain, delay);
+    if (profile && navigator.onLine && !syncBlocked) {
+      retryTimer = setTimeout(drain, Math.max(delay, retryAfter - performance.now()));
+    }
   }
 
   function readDataUrl(blob) {
@@ -226,28 +256,46 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
         currentError ? "SYNC TERTUNDA" : pending() ? "MENYINKRONKAN" : "MENUNGGU SYNC";
       pill.parentElement.dataset.sync = ready ? "ready" : navigator.onLine ? "waiting" : "offline";
     }
+    const timestamp = document.getElementById("last-sync");
+    if (timestamp && lastSync) timestamp.textContent = lastSync.toLocaleTimeString("id-ID", {hour:"2-digit",minute:"2-digit"});
     const target = document.getElementById("field-queue-status");
-    if (target) target.textContent = currentError || (!account ? "Memuat penugasan…" : pending() ? pending() + " aktivitas menunggu sinkronisasi" : "Semua aktivitas tersinkron");
+    const queue = pending() ? pending() + " aktivitas menunggu sinkronisasi" : "";
+    if (target) target.textContent = currentError ? [currentError, queue].filter(Boolean).join(" · ") :
+      queue || (!account ? "Memuat penugasan…" : !clock ? "Menunggu waktu server…" : "Semua aktivitas tersinkron");
     const login = document.getElementById("field-login");
-    if (login) login.hidden = !currentError.includes("login kembali");
+    if (login) {
+      login.hidden = !claimExpired && !currentError.includes("login kembali");
+      login.textContent = claimExpired ? "Pilih outlet kembali" : "Login kembali";
+    }
+    const retake = document.getElementById("field-checkout-retake");
+    if (retake) retake.hidden = !recoverCheckout;
+    const report = document.getElementById("field-report-whatsapp");
+    if (report) report.hidden = Boolean(pending());
+    const pendingReport = document.getElementById("field-report-pending");
+    if (pendingReport) pendingReport.hidden = !pending();
+    const finish = document.getElementById("field-finish");
+    if (finish) finish.disabled = Boolean(pending());
     const retry = document.getElementById("field-retry");
-    if (retry) retry.hidden = !currentError && Boolean(clock) && !(state()?.phase === "LUCKY" && !account?.manualLucky);
+    if (retry) retry.hidden = claimExpired || (!currentError && Boolean(clock) && !(state()?.phase === "LUCKY" && !account?.manualLucky));
   }
 
   async function drain() {
-    if (running || staging || !profile || !navigator.onLine) return;
+    if (running || syncBlocked || !profile || !navigator.onLine) return;
+    if (staging) { schedule(250); return; }
     const owner = profile.userId, mark = generation;
     running = true;
+    let event;
     try {
       if (forceRefresh || !clock || currentStamp() > clock.grant.issuedAt + 72*3600000) {
-        forceRefresh = false;
-        await refresh();
+        const changed = await refresh();
         if (mark !== generation) return;
-        if (!modalCameraOpen()) redraw();
+        forceRefresh = false;
+        if (changed && !modalCameraOpen() && !staging) redraw();
+        else updateStatus();
       }
       // Keep commits sequential for the shift and upload a single activity's evidence together.
       for (let count = 0; pending() && count < 4 && !staging && navigator.onLine; count++) {
-        const event = account.queue[0];
+        event = account.queue[0];
         const manual = event.payload.luckyOutcomes !== undefined;
         const entries = Object.entries(event.photos);
         const batch = account.batchedEvidence && (manual || entries.length);
@@ -280,23 +328,36 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
         }));
         if (mark !== generation) return;
         account = updated;
+        if (event.type === "CHECKOUT") recoverCheckout = "";
         currentError = "";
+        retryAfter = 0;
         retryMs = 1500;
+        lastSync = new Date();
         if (event.type === "CHECKIN" && profile.outletClaim) redraw();
         else updateStatus();
+        event = null;
       }
       if (pending() && !staging && mark === generation) schedule(250);
     } catch (error) {
       if (mark !== generation) return;
-      if (error.code === "OUTLET_EXPIRED") {
-        claimExpired = true;
-        currentError = error.message;
-      } else if (error.code === "SESSION_EXPIRED") currentError = "Sinkronisasi tertunda. Silakan login kembali saat online.";
-      else if (transient.has(error.code)) {
-        currentError = "Koneksi belum stabil. Antrean tersimpan. Sinkronisasi akan dicoba kembali.";
-        schedule(retryMs);
+      if (transient.has(error.code)) {
+        currentError = "Server sibuk atau koneksi terputus. Sinkronisasi akan dicoba kembali.";
+        retryAfter = performance.now() + retryMs + Math.round(Math.random() * retryMs * 0.3);
         retryMs = Math.min(retryMs * 2, 120000);
-      } else currentError = "Sinkronisasi tertahan: " + error.message;
+        schedule();
+      } else {
+        syncBlocked = true;
+        if (error.code === "OUTLET_EXPIRED") {
+          claimExpired = true;
+          currentError = error.message;
+        } else if (error.code === "SESSION_EXPIRED") currentError = "Sinkronisasi tertunda. Silakan login kembali saat online.";
+        else {
+          if (event?.type === "CHECKOUT" && ["FIELD_PHOTO_LOCATION","FIELD_PHOTO_RADIUS"].includes(error.code)) {
+            recoverCheckout = event.id;
+          }
+          currentError = (event ? (titles[event.type] || event.type) + " tertahan. " : "Sinkronisasi tertahan. ") + error.message;
+        }
+      }
       updateStatus();
     } finally {
       if (mark === generation) running = false;
@@ -358,7 +419,11 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     return new Promise((resolve,reject) => {
       if (!navigator.geolocation) return reject(new Error("GPS perangkat tidak tersedia."));
       navigator.geolocation.getCurrentPosition(
-        pos => resolve({ lat:pos.coords.latitude, lng:pos.coords.longitude, accuracy:pos.coords.accuracy }),
+        pos => {
+          const geo = { lat:pos.coords.latitude, lng:pos.coords.longitude, accuracy:pos.coords.accuracy };
+          if (rules.validLocation(geo)) resolve(geo);
+          else reject(new Error("GPS belum memberikan koordinat dan akurasi yang valid. Coba lagi di outlet."));
+        },
         () => reject(new Error("GPS belum terbaca. Aktifkan izin lokasi lalu coba lagi.")),
         { enableHighAccuracy:true, timeout:15000, maximumAge:10000 }
       );
@@ -381,17 +446,47 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     } else download(photo);
   }
 
-  async function camera(type, slot) {
+  function requireOutletLocation(type, outlet, geo) {
+    const distance = outlet && rules.outletDistance(outlet,geo);
+    if (!Number.isFinite(distance)) throw new Error("Koordinat outlet belum valid. Hubungi Team Leader.");
+    const radius = Number(outlet.checkinRadius) || 1000;
+    if (distance > radius) {
+      throw new Error((type === "CHECKIN" ? "Check-in" : "Check-out") + " di luar radius outlet (" + radius + " m). Ambil selfie di outlet.");
+    }
+  }
+
+  function replaceCheckout(record, previousId, photo) {
+    const prior = record.queue[0];
+    if (record.queue.length !== 1 || prior?.id !== previousId || prior.type !== "CHECKOUT" ||
+        record.state?.phase !== "CLOSED" || record.state.shiftId !== prior.shiftId) {
+      throw new Error("Antrean check-out sudah berubah. Sinkronkan atau buka ulang sesi.");
+    }
+    const at = Math.max(photo.metadata.at,prior.at);
+    return { ...record, locations:addressCache, state:{ ...record.state, lastAt:at, endedAt:at },
+      queue:[{ ...prior, id:crypto.randomUUID(), at, clock:photo.metadata.clock,
+        photos:{ selfie:{ id:photo.id,...photo.metadata } } }] };
+  }
+
+  async function camera(type, slot, retryId = "") {
+    const mark = generation;
     if (!clock || currentStamp() > clock.grant.issuedAt + 72*3600000) {
       if (navigator.onLine) {
-        try { await refresh(); updateStatus(); } catch (error) { notify(error.message,"error"); return; }
+        try { await refresh(); } catch (error) { notify(error.message,"error"); return; }
+        if (mark !== generation || !clock) return;
+        updateStatus();
       } else { notify("Sambungkan perangkat untuk sinkronisasi waktu sebelum memotret.","error"); return; }
     }
     if (!navigator.mediaDevices?.getUserMedia) { notify("Kamera internal memerlukan browser dan koneksi HTTPS yang mendukung.","error"); return; }
-    const key = draftKey(type, slot), mark = generation;
+    const key = draftKey(type, slot);
     const label = slot === "activity" ? (type === "SALE" ? "Selling Activity" : "Sampling Activity") :
       titles[type] + (slot === "selfie" || slot === "receipt" || slot === "gift" ? "" : " · " + slot);
-    const locating = automaticGps().then(geo => ({ geo, captured:performance.now() }), error => ({ error }));
+    const optionalLocation = type === "CLOSING";
+    let optionalFix;
+    const locating = automaticGps().then(geo => {
+      const fix = { geo, captured:performance.now() };
+      optionalFix = fix;
+      return fix;
+    },error => ({ error }));
     stopCamera();
     showModal(`<h2>${e(label)}</h2><video id="field-video" autoplay muted playsinline></video><p id="field-camera-status" role="status">Menyiapkan kamera dan GPS…</p>
       <div class="modal-actions"><button type="button" class="btn btn-light" data-modal-close>Batal</button><button type="button" class="btn btn-primary" id="field-shutter" disabled>Ambil foto</button></div>`);
@@ -404,11 +499,11 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       stream = opened;
       video.srcObject = opened;
       await video.play();
-      const { geo, error, captured } = await locating;
+      const fix = optionalLocation ? null : await locating;
       if (!video.isConnected) return;
-      if (error) throw error;
-      const address = addressText(geo);
-      status.textContent = "GPS otomatis terekam. Kamera siap.";
+      if (fix?.error) throw fix.error;
+      const initialAddress = fix ? addressText(fix.geo) : null;
+      status.textContent = optionalLocation ? "Kamera siap. GPS dicatat jika tersedia." : "GPS otomatis terekam. Kamera siap.";
       shutter.disabled = false;
       shutter.addEventListener("click", async () => {
         if (shutter.disabled) return;
@@ -422,20 +517,34 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
           frame.height = Math.round(video.videoHeight*scale);
           if (!frame.width || !frame.height) throw new Error("Video kamera belum siap.");
           frame.getContext("2d").drawImage(video,0,0,frame.width,frame.height);
-          const freshGps = performance.now() - captured <= 12000 ? geo : await automaticGps();
-          const resolvedAddress = await Promise.race([
-            freshGps === geo ? address : addressText(freshGps),
+          const availableFix = fix || optionalFix;
+          const recent = availableFix && performance.now() - availableFix.captured <= 12000;
+          const freshGps = recent ? availableFix.geo : optionalLocation ? null : await automaticGps();
+          const detail = type === "CHECKIN" ? store()?.program?.config : state()?.config;
+          if (type === "CHECKIN" || type === "CHECKOUT") requireOutletLocation(type,detail,freshGps);
+          const resolvedAddress = freshGps && !optionalLocation ? await Promise.race([
+            freshGps === fix?.geo ? initialAddress : addressText(freshGps),
             new Promise(resolve => setTimeout(() => resolve(outletAddress()),350))
-          ]);
-          const metadata = { ...freshGps, at, clock:grant, address:resolvedAddress };
+          ]) : outletAddress();
+          const metadata = { ...(freshGps || {lat:null,lng:null,accuracy:null}), at, clock:grant, address:resolvedAddress };
           if (mark !== generation || !video.isConnected) return;
-          const detail = state()?.config || store()?.program?.config;
           const blob = await createCampinaEvidencePhoto(frame,label,metadata,detail?.storeName || "",profile.name);
+          if (mark !== generation || !video.isConnected) return;
           const photo = { id:crypto.randomUUID(), owner:profile.userId, type, label, metadata, blob };
-          const updated = await write(profile.userId, record => ({
+          const updated = await write(profile.userId, record => retryId ? replaceCheckout(record,retryId,photo) : ({
             ...record, locations:addressCache, drafts:{...record.drafts,[key]:{ id:photo.id,...metadata }}
           }), photo);
           if (mark !== generation) return;
+          if (retryId) {
+            account = updated;
+            recoverCheckout = currentError = "";
+            syncBlocked = false;
+            project(account);
+            hideModal();
+            redraw();
+            schedule();
+            return;
+          }
           const oldId = account.drafts[key]?.id;
           if (previews.has(oldId)) { URL.revokeObjectURL(previews.get(oldId)); previews.delete(oldId); }
           account = updated;
@@ -471,10 +580,16 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       notify("Sambungkan internet untuk mengonfirmasi outlet dan check-in.","error");
       return;
     }
-    if (type === "SALE" && state()?.config.workflowVersion &&
-        (!payload.receiptNumber || !payload.receiptTime || !payload.note?.trim())) {
-      notify("Lengkapi nomor nota, jam pembelian, dan catatan.","error");
-      return;
+    if (type === "SALE" && state()?.config.workflowVersion) {
+      if (!payload.receiptNumber || !payload.receiptTime || !payload.note?.trim()) {
+        notify("Lengkapi nomor nota, jam pembelian, dan catatan.","error");
+        return;
+      }
+      if (payload.receiptNumber.length > 80 || /[\u0000-\u001f\u007f]/.test(payload.receiptNumber) ||
+          !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(payload.receiptTime) || payload.note.length > 500) {
+        notify("Periksa nomor nota, jam pembelian (HH:mm), dan catatan (maks. 500 karakter).","error");
+        return;
+      }
     }
     if (!clock || currentStamp() > clock.grant.issuedAt + 72*3600000) {
       notify("Sinkronkan waktu server untuk menyimpan aktivitas.","error");
@@ -495,23 +610,24 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
           const label = document.querySelector(`[data-field-camera="${type}"][data-field-slot="${slot}"]`)?.closest(".field-photo")?.querySelector("b")?.textContent;
           throw new Error("Lengkapi " + (label || "foto " + slot) + ".");
         }
-        if (ref) { photos[slot] = ref; keys.push(key); }
+        if (ref) {
+          if (type !== "CLOSING" && !rules.validLocation(ref)) {
+            const label = document.querySelector(`[data-field-camera="${type}"][data-field-slot="${slot}"]`)?.closest(".field-photo")?.querySelector("b")?.textContent;
+            throw new Error("Ambil ulang " + (label || "foto " + slot) + " dengan GPS yang valid.");
+          }
+          photos[slot] = ref;
+          keys.push(key);
+        }
       }
       if (type === "OPENING" && initial?.config.workflowVersion) payload.prices ||= {};
       if (type === "CHECKIN") {
         const info = store();
         if (!info?.program) throw new Error("Konfigurasi target, Team Leader, dan SKU outlet belum lengkap.");
         const outlet = info.program.config;
-        if (!Number.isFinite(outlet.latitude) || !Number.isFinite(outlet.longitude) ||
-            Math.abs(outlet.latitude)>90 || Math.abs(outlet.longitude)>180 || (outlet.latitude===0 && outlet.longitude===0)) {
-          throw new Error("Koordinat outlet belum valid.");
-        }
-        const gps = photos.selfie;
-        const radians = value => value * Math.PI / 180;
-        const a = Math.sin(radians(gps.lat-outlet.latitude)/2)**2 +
-          Math.cos(radians(gps.lat))*Math.cos(radians(outlet.latitude))*Math.sin(radians(gps.lng-outlet.longitude)/2)**2;
-        if (2*6371000*Math.asin(Math.min(1,Math.sqrt(a))) > outlet.checkinRadius) throw new Error("Check-in di luar radius outlet.");
+        requireOutletLocation(type,outlet,photos.selfie);
         payload = { program:info.program,poolOffset:info.poolOffset ?? outlet.poolOffset };
+      } else if (type === "CHECKOUT") {
+        requireOutletLocation(type,initial.config,photos.selfie);
       }
       const event = {
         id, type, shiftId:type === "CHECKIN" ? id : initial.shiftId,
@@ -555,7 +671,8 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   function strip() {
     return `<div class="offline-banner field-strip"><span id="field-queue-status"></span>
       ${button("Coba sinkronkan",'id="field-retry" data-field-retry hidden')}
-      ${button("Login kembali",'id="field-login" data-action="field-login" hidden')}</div>`;
+      ${button("Login kembali",'id="field-login" data-action="field-login" hidden')}
+      ${button("Ambil ulang selfie check-out",'id="field-checkout-retake" data-field-retake-checkout hidden')}</div>`;
   }
   function form(type, body, label) {
     return `<form data-field-form="${type}">${body}<button class="btn btn-primary" type="submit">${e(label)}</button></form>`;
@@ -688,15 +805,16 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     else if (phase === "CLOSED") {
       const text = rules.report(current);
       body = mode === "ARCHIVE" ? archiveView() : section("Shift selesai",`<pre class="field-report">${e(text)}</pre>
-        <a class="btn btn-primary" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">Buka WhatsApp</a>
-        <p class="subhead">Pilih grup tujuan di WhatsApp, lalu kirim.</p>
-        ${button("Arsip foto",'data-field-mode="ARCHIVE"')} ${profile?.outletClaim ? button("Selesai dan keluar",'data-action="logout"') : button("Shift baru",'data-field-mode="CHECKIN"')}`);
+        <a class="btn btn-primary" id="field-report-whatsapp" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener" ${pending() ? "hidden" : ""}>Buka WhatsApp</a>
+        <p class="subhead">Buka report ini dari perangkat yang sama dan kirim via WhatsApp dari mana saja.</p>
+        <p id="field-report-pending" ${pending() ? "" : "hidden"}>Report siap dikirim setelah check-out tersinkron.</p>
+        ${button("Arsip foto",'data-field-mode="ARCHIVE"')} ${profile?.outletClaim ? button("Selesai dan keluar",'id="field-finish" data-action="logout"' + (pending() ? " disabled" : "")) : button("Shift baru",'data-field-mode="CHECKIN"')}`);
       if (mode === "ARCHIVE") body += button("Laporan WhatsApp",'data-field-mode="POS"');
     }
     else if (phase === "OPENING") body = stockView("OPENING");
     else if (phase === "LUCKY") body = luckyView();
     else if (phase === "BREAK") body = section("Istirahat",form("RESUME","<p>Shift dijeda. Lanjutkan untuk membuka POS dan Sampling.</p>","Lanjutkan shift"));
-    else if (phase === "CHECKOUT") body = section("Check-out",form("CHECKOUT",photoField("CHECKOUT","selfie","Selfie check-out"),"Simpan check-out"));
+    else if (phase === "CHECKOUT") body = section("Check-out",form("CHECKOUT","<p>Ambil selfie check-out di outlet. Setelah tersinkron, report WhatsApp dapat dikirim dari mana saja.</p>" + photoField("CHECKOUT","selfie","Selfie check-out"),"Simpan check-out"));
     else {
       const controls = [["POS","Input Sales","receipt"],["SAMPLE","Free Sampling","package"],["REFILL","Refill","plus"],
         ["BREAK","Istirahat","clock"],["CLOSING","Closing","check"],["ARCHIVE","Arsip foto","camera"]];
@@ -728,16 +846,18 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
 
   }
 
-  function bind() {
-    updateStatus();
-    const root = document.getElementById("view-root");
+  function bindWorkspace(root) {
     root.addEventListener("click",event => {
       const target = event.target.closest("button");
       if (!target) return;
       if (target.dataset.fieldCamera) camera(target.dataset.fieldCamera,target.dataset.fieldSlot);
+      if (target.hasAttribute("data-field-retake-checkout") && recoverCheckout) camera("CHECKOUT","selfie",recoverCheckout);
       if (target.dataset.fieldMode && !staging) { mode = target.dataset.fieldMode; redraw(); }
       if (target.hasAttribute("data-field-retry")) {
         forceRefresh = !clock || (state()?.phase === "LUCKY" && !account?.manualLucky);
+        syncBlocked = false;
+        retryAfter = 0;
+        retryMs = 1500;
         currentError = "";
         updateStatus();
         schedule(0);
@@ -775,6 +895,15 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       }
       commit(type,payload);
     });
+  }
+
+  function bind() {
+    updateStatus();
+    const root = document.getElementById("view-root");
+    if (!boundRoots.has(root)) {
+      bindWorkspace(root);
+      boundRoots.add(root);
+    }
     const luckyForm = root.querySelector("[data-field-form=LUCKY]");
     if (luckyForm?.querySelector("[data-lucky-gift]")) updateGiftChoices(luckyForm);
     archive().catch(error => notify(error.message,"error"));
