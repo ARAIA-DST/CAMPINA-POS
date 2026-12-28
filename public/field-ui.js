@@ -43,7 +43,7 @@ async function createCampinaEvidencePhoto(frame, label, metadata, outletName, pe
   throw new Error("Foto gagal dikompresi. Ambil ulang dengan pencahayaan yang cukup.");
 }
 
-function createCampinaField({ api, redraw, project, resetSale, notify, escape, format, icon, config, showModal, hideModal }) {
+function createCampinaField({ api, sessionReady, redraw, project, resetSale, notify, escape, format, icon, config, showModal, hideModal }) {
   let database;
   let localLoading = false;
   let account;
@@ -60,6 +60,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   let setupRequest;
   let lastSync;
   let running = false;
+  let retryRequested = false;
   let staging = false;
   let retryTimer;
   let forceRefresh = false;
@@ -85,13 +86,26 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   function db() {
     if (!database) database = new Promise((resolve,reject) => {
       const request = indexedDB.open("campina-field-v1", 1);
+      let expired = false;
+      const timeout = setTimeout(() => {
+        expired = true;
+        database = null;
+        reject(new Error("Penyimpanan perangkat belum merespons. Coba buka ulang aplikasi."));
+      },5000);
       request.onupgradeneeded = () => {
         request.result.createObjectStore("accounts", { keyPath:"id" });
         const photos = request.result.createObjectStore("photos", { keyPath:"id" });
         photos.createIndex("owner", "owner");
       };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => { database = null; reject(request.error); };
+      request.onsuccess = () => {
+        clearTimeout(timeout);
+        if (expired) request.result.close();
+        else resolve(request.result);
+      };
+      request.onerror = () => {
+        clearTimeout(timeout);
+        if (!expired) { database = null; reject(request.error); }
+      };
     });
     return database;
   }
@@ -138,7 +152,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     previews.clear();
     profile = account = clock = null;
     localLoading = false;
-    running = staging = false;
+    running = staging = retryRequested = false;
     mode = "POS";
     chosenStore = currentError = "";
     claimExpired = false;
@@ -164,6 +178,15 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       try { worker.postMessage(message,[channel.port2]); }
       catch { clearTimeout(timeout); close(null); }
     });
+  }
+
+  async function cachedProfile(owner) {
+    try {
+      const record = await read("accounts",owner);
+      const config = record?.state?.config || record?.stores[0]?.program?.config;
+      if (config) return { userId:owner, name:String(config.spgName || "SPG"), role:"SPG", outletClaim:true };
+    } catch {} // Resume from the server when the local cache is unavailable.
+    return null;
   }
 
   async function loadDraftPreviews(owner, drafts) {
@@ -223,11 +246,18 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     const owner = profile.userId;
     const startTime = performance.now();
     const localBefore = account?.state;
-    const fresh = await api("fieldSetup");
+    const pendingIds = account?.queue.slice(0,128).map(event => event.id) || [];
+    const fresh = await api("fieldSetup",{ pendingIds });
     if (mark !== generation) return;
+    const confirmed = new Map((fresh.confirmed || []).map(event => [event.id,event]));
     clock = { grant:fresh.clock, started:startTime + (performance.now() - startTime) / 2 };
     workerClock({ kind:"field-clock-set", owner, grant:clock.grant, elapsed:performance.now()-clock.started });
     const updated = await write(owner, record => {
+      // Retire only explicitly acknowledged events, never infer success from sequence alone.
+      if (confirmed.size) record = { ...record, queue:record.queue.filter(event => {
+        const receipt = confirmed.get(event.id);
+        return !receipt || receipt.shiftId !== event.shiftId || receipt.seq !== event.seq || receipt.type !== event.type;
+      }) };
       const queued = record.queue[0];
       if (profile.outletClaim && !fresh.state && record.queue.length === 1 && queued.type === "CHECKIN") {
         const storeId = queued.payload.program.config.storeId;
@@ -246,7 +276,8 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
         state:record.queue.length || advanced ? record.state : fresh.state };
     });
     if (mark !== generation) return;
-    const needsRedraw = !account || account.state?.shiftId !== updated.state?.shiftId ||
+    const needsRedraw = !account || (account.queue[0]?.type === "CHECKIN" && updated.queue[0]?.type !== "CHECKIN") ||
+      account.state?.shiftId !== updated.state?.shiftId ||
       account.state?.seq !== updated.state?.seq || account.manualLucky !== updated.manualLucky ||
       account.legacyShift !== updated.legacyShift ||
       (!updated.state && JSON.stringify(account.stores) !== JSON.stringify(updated.stores));
@@ -277,17 +308,23 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   function updateStatus() {
     const pill = document.getElementById("sync-label");
     if (pill) {
-      const ready = navigator.onLine && Boolean(clock) && !pending() && !currentError;
+      const ready = navigator.onLine && sessionReady() && Boolean(clock) && !pending() && !currentError && !running;
       pill.textContent = ready ? "SYNC AKTIF" : !navigator.onLine ? "OFFLINE" :
-        currentError ? "SYNC TERTUNDA" : pending() ? "MENYINKRONKAN" : "MENUNGGU SYNC";
+        running ? "MENYINKRONKAN" : currentError ? "SYNC TERTUNDA" : "MENUNGGU SYNC";
       pill.parentElement.dataset.sync = ready ? "ready" : navigator.onLine ? "waiting" : "offline";
     }
     const timestamp = document.getElementById("last-sync");
     if (timestamp && lastSync) timestamp.textContent = lastSync.toLocaleTimeString("id-ID", {hour:"2-digit",minute:"2-digit"});
     const target = document.getElementById("field-queue-status");
     const queue = pending() ? pending() + " aktivitas menunggu sinkronisasi" : "";
-    if (target) target.textContent = currentError ? [currentError, queue].filter(Boolean).join(" · ") :
-      queue || (!account ? "Memuat penugasan…" : !clock ? "Menunggu waktu server…" : "Semua aktivitas tersinkron");
+    const head = account?.queue[0];
+    let status = currentError;
+    if (running) {
+      status = retryRequested ? "Percobaan ulang dijadwalkan setelah permintaan ini selesai."
+        : head ? "Memeriksa sinkronisasi " + (titles[head.type] || head.type) + "…" : "Menghubungkan ke server…";
+    } else if (!status && !sessionReady()) status = "Sesi lokal tersedia. Menunggu konfirmasi server.";
+    if (target) target.textContent = [status,queue].filter(Boolean).join(" · ") ||
+      (!account ? "Memuat penugasan…" : !clock ? "Menunggu waktu server…" : "Semua aktivitas tersinkron");
     const login = document.getElementById("field-login");
     if (login) {
       login.hidden = !claimExpired && !currentError.includes("login kembali");
@@ -302,7 +339,11 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     const finish = document.getElementById("field-finish");
     if (finish) finish.disabled = Boolean(pending());
     const retry = document.getElementById("field-retry");
-    if (retry) retry.hidden = claimExpired || (!currentError && Boolean(clock) && !(state()?.phase === "LUCKY" && !account?.manualLucky));
+    if (retry) {
+      retry.hidden = claimExpired || (!pending() && !currentError && sessionReady() &&
+        Boolean(clock) && !(state()?.phase === "LUCKY" && !account?.manualLucky));
+      retry.disabled = localLoading || retryRequested;
+    }
   }
 
   async function drain() {
@@ -310,6 +351,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     if (staging) { schedule(250); return; }
     const owner = profile.userId, mark = generation;
     running = true;
+    updateStatus();
     let event;
     try {
       if (forceRefresh || !clock || currentStamp() > clock.grant.issuedAt + 72*3600000) {
@@ -320,16 +362,17 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
         else updateStatus();
       }
       // Keep commits sequential for the shift and upload a single activity's evidence together.
-      for (let count = 0; pending() && count < 4 && !staging && navigator.onLine; count++) {
+      for (let count = 0; pending() && count < 4 && !staging && !retryRequested && navigator.onLine; count++) {
         event = account.queue[0];
         const manual = event.payload.luckyOutcomes !== undefined;
-        const entries = Object.entries(event.photos);
+        const entries = Object.entries(event.photos || {});
         const batch = account.batchedEvidence && (manual || entries.length);
         if (manual && !batch) throw new Error("Update backend diperlukan untuk menyinkronkan hasil Lucky Dip.");
         const photos = await Promise.all(entries.map(async ([slot, metadata]) => {
           const photo = await read("photos", metadata.id);
-          if (!photo || photo.owner !== owner) throw new Error("Foto lokal tidak tersedia. Periksa arsip pada perangkat asal.");
-          return [slot,photo,photo.uploadedFor?.includes(event.id) ? "" : await readDataUrl(photo.blob)];
+          // The previous attempt may already have saved the evidence on the server.
+          const upload = photo?.owner === owner && photo.blob && !photo.uploadedFor?.includes(event.id);
+          return [slot,photo,upload ? await readDataUrl(photo.blob) : ""];
         }));
         if (mark !== generation) return;
         let result;
@@ -367,7 +410,8 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     } catch (error) {
       if (mark !== generation) return;
       if (transient.has(error.code)) {
-        currentError = "Server sibuk atau koneksi terputus. Sinkronisasi akan dicoba kembali.";
+        currentError = (error.code === "RETRY_SALE" ? error.message + " " : "Server belum merespons. ") +
+          "Antrean tersimpan dan akan dicoba lagi.";
         retryAfter = performance.now() + retryMs + Math.round(Math.random() * retryMs * 0.3);
         retryMs = Math.min(retryMs * 2, 120000);
         schedule();
@@ -384,12 +428,22 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
           if (event?.type === "CHECKOUT" && error.code === "FIELD_PHOTO_LOCATION") {
             recoverCheckout = event.id;
           }
-          currentError = (event ? (titles[event.type] || event.type) + " tertahan. " : "Sinkronisasi tertahan. ") + error.message;
+          const reference = event ? " · Ref " + event.id.slice(0,8) : "";
+          currentError = (event ? (titles[event.type] || event.type) + " tertahan. " : "Sinkronisasi tertahan. ") + error.message + reference;
         }
       }
-      updateStatus();
     } finally {
-      if (mark === generation) running = false;
+      if (mark === generation) {
+        running = false;
+        if (retryRequested) {
+          retryRequested = false;
+          syncBlocked = false;
+          forceRefresh = true;
+          retryAfter = 0;
+          schedule();
+        }
+        updateStatus();
+      }
     }
   }
 
@@ -488,6 +542,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   }
 
   async function camera(type, slot, retryId = "") {
+    if (!sessionReady()) return notify("Tunggu sesi terhubung sebelum mengambil foto baru.","error");
     const mark = generation;
     if (!clock || currentStamp() > clock.grant.issuedAt + 72*3600000) {
       if (navigator.onLine) {
@@ -595,6 +650,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
 
   async function commit(type, payload = {}) {
     if (staging || !profile || !account) return;
+    if (!sessionReady()) return notify("Tunggu sesi terhubung sebelum menyimpan aktivitas baru.","error");
     if (profile.outletClaim && type === "CHECKIN" && !navigator.onLine) {
       notify("Sambungkan internet untuk mengonfirmasi outlet dan check-in.","error");
       return;
@@ -870,7 +926,16 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       if (target.hasAttribute("data-field-retake-checkout") && recoverCheckout) camera("CHECKOUT","selfie",recoverCheckout);
       if (target.dataset.fieldMode && !staging) { mode = target.dataset.fieldMode; redraw(); }
       if (target.hasAttribute("data-field-retry")) {
-        forceRefresh ||= !clock || (state()?.phase === "LUCKY" && !account?.manualLucky);
+        if (!navigator.onLine) {
+          notify("Antrean tersimpan. Sambungkan internet untuk sinkronisasi.","error");
+          return;
+        }
+        if (running) {
+          retryRequested = true;
+          updateStatus();
+          return;
+        }
+        forceRefresh = true;
         syncBlocked = false;
         retryAfter = 0;
         retryMs = 1500;
@@ -925,7 +990,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     archive().catch(error => notify(error.message,"error"));
   }
 
-  return { clear,start,schedule,updateStatus,stopCamera,render,bind,photoField,sellingProducts,pending,canAbandonClaim:() => claimExpired,
+  return { clear,start,cachedProfile,schedule,updateStatus,stopCamera,render,bind,photoField,sellingProducts,pending,canAbandonClaim:() => claimExpired,
     loadingLocal:() => localLoading,
     sale:(items,receipt) => commit("SALE",{ items, ...receipt }), available:sku => state()?.stock?.selling[sku] || 0,
     active:() => Boolean(profile), state };
