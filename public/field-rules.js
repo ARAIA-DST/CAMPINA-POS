@@ -75,16 +75,17 @@ const CampinaFieldRules = (() => {
     }
     return { draws, direct, inventory };
   }
-  function manualLuckyPreview(state) {
-    const direct = state.pending.eligible;
+  function manualLuckyPreview(state, sugarconeInDraw = false) {
+    // Queued and historical events without the new flag keep their original stock movement.
+    const direct = sugarconeInDraw ? 0 : state.pending.eligible;
     const inventory = { ...state.stock.gimmick };
     if (direct > inventory.sugarcone) return { error:"Stok Sugarcone kurang. Catat refill sebelum menyelesaikan Lucky Dip." };
-    const available = Object.keys(gifts).filter(key => key !== "sugarcone" && inventory[key] > 0);
-    return { direct, count:Math.min(direct,10), available, inventory };
+    const available = Object.keys(gifts).filter(key => (sugarconeInDraw || key !== "sugarcone") && inventory[key] > 0);
+    return { direct, count:Math.min(state.pending.eligible,10), available, inventory };
   }
 
-  function manualLucky(state, outcomes) {
-    const preview = manualLuckyPreview(state);
+  function manualLucky(state, outcomes, sugarconeInDraw) {
+    const preview = manualLuckyPreview(state,sugarconeInDraw);
     if (preview.error) return preview;
     const { direct, count, available, inventory } = preview;
     if (!Array.isArray(outcomes) || outcomes.length !== count) {
@@ -195,7 +196,7 @@ const CampinaFieldRules = (() => {
       }
       case "LUCKY": {
         require(phase === "LUCKY", "Lucky Dip hanya tersedia setelah transaksi.");
-        const draw = p.luckyOutcomes === undefined ? lucky(s,p.giftChoices) : manualLucky(s,p.luckyOutcomes);
+        const draw = p.luckyOutcomes === undefined ? lucky(s,p.giftChoices) : manualLucky(s,p.luckyOutcomes,p.sugarconeInDraw === true);
         require(!draw.error, draw.error);
         s.stock.gimmick = draw.inventory;
         s.gifts.sugarcone += draw.direct;
