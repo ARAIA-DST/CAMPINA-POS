@@ -898,7 +898,7 @@
       <div class="card bento-card checkin-body">
         <div class="field"><label for="checkin-store">${isTL ? "PILIH OUTLET KUNJUNGAN" : "OUTLET PENUGASAN"}</label><select id="checkin-store" ${checkingIn ? "disabled" : ""}>${options || `<option value="">Tidak ada outlet yang ditugaskan</option>`}</select><small>${isTL ? "TL dapat memilih outlet di dalam cluster yang menjadi tanggung jawabnya." : "Outlet diambil dari daftar penugasan pada master data."}</small></div>
         <div class="bento bento-2 section-grid">
-          <div class="photo-box" id="selfie-preview">${selfieDataUrl ? `<img src="${selfieDataUrl}" alt="Selfie check-in"><b>Selfie siap dikirim</b><small>Foto sudah dikompresi.</small>` : `<div class="photo-ico">${glyph("camera")}</div><b>Selfie check-in</b><small>Gunakan kamera depan perangkat.</small>`}<label class="btn btn-light btn-sm">${selfieDataUrl ? "Ganti foto" : "Ambil selfie"}<input id="selfie-file" type="file" accept="image/*" capture="user" hidden></label></div>
+          <div class="photo-box" id="selfie-preview">${selfieDataUrl ? `<img src="${selfieDataUrl}" alt="Selfie check-in"><b>Selfie siap dikirim</b><small>Foto sudah dikompresi.</small>` : `<div class="photo-ico">${glyph("camera")}</div><b>Selfie check-in</b><small>Gunakan kamera depan perangkat.</small>`}<label class="btn btn-light btn-sm">${selfieDataUrl ? "Ganti foto" : "Ambil selfie"}<input id="selfie-file" type="file" accept="image/*" capture="user" hidden></label><label class="btn btn-light btn-sm">Unggah dari galeri<input id="selfie-gallery" type="file" accept="image/*" hidden></label></div>
           <div class="photo-box"><div class="photo-ico">${glyph("pin")}</div><b>Lokasi perangkat</b><small id="geo-label">${geo ? `${geo.lat.toFixed(5)}, ${geo.lng.toFixed(5)} · ±${Math.round(geo.accuracy)} m` : "Belum mengambil koordinat GPS."}</small><button class="btn btn-light btn-sm" id="get-location" ${locating || checkingIn ? "disabled" : ""}>${locating ? "Mengambil GPS…" : geo ? "Perbarui lokasi" : "Ambil lokasi GPS"}</button></div>
         </div>
         <div class="check-step ${selfieDataUrl?"done":""}" style="margin-top:14px"><div class="step-ico">${glyph("camera")}</div><div><b>Selfie check-in</b><small>Foto menjadi bukti check-in.</small></div><span class="step-status">${selfieDataUrl?"SELESAI":"WAJIB"}</span></div>
@@ -1023,9 +1023,11 @@
       </label>
       <video id="team-camera-video" autoplay muted playsinline hidden></video>
       <img id="team-camera-preview" class="team-photo-image" alt="Pratinjau foto TL" hidden>
-      <p id="team-camera-status" role="status">Gunakan kamera dengan izin lokasi aktif.</p>
+      <p id="team-camera-status" role="status">Ambil foto atau pilih dari galeri dengan izin lokasi aktif.</p>
+      <input id="team-photo-file" type="file" accept="image/*" hidden>
       <div class="team-actions">
         <button class="btn btn-light btn-sm" type="button" id="team-camera-open">${glyph("camera")} Buka kamera</button>
+        <button class="btn btn-light btn-sm" type="button" id="team-gallery-open">Unggah dari galeri</button>
         <button class="btn btn-light btn-sm" type="button" id="team-camera-shutter" hidden disabled>Ambil foto</button>
         <button class="btn btn-primary btn-sm" type="submit" id="team-camera-save" disabled>Simpan foto TL</button>
       </div></form>`;
@@ -1047,6 +1049,7 @@
     const category = $("#team-photo-category",form), video = $("#team-camera-video",form);
     const open = $("#team-camera-open",form), shutter = $("#team-camera-shutter",form), save = $("#team-camera-save",form);
     const preview = $("#team-camera-preview",form), status = $("#team-camera-status",form);
+    const galleryOpen = $("#team-gallery-open",form), galleryFile = $("#team-photo-file",form);
     const clockOpenedAt = performance.now();
     let locationPromise, draft;
 
@@ -1061,9 +1064,50 @@
       open.innerHTML = glyph("camera") + " Buka kamera";
     }
 
+    function showDraft(blob, geo, at) {
+      stopTeamCamera();
+      clearTeamPreview();
+      video.srcObject = null;
+      video.hidden = shutter.hidden = true;
+      draft = { evidenceId:crypto.randomUUID(), category:category.value, blob, geo, at };
+      teamPreviewUrl = URL.createObjectURL(blob);
+      preview.src = teamPreviewUrl;
+      preview.hidden = false;
+      save.disabled = false;
+      open.innerHTML = glyph("camera") + " Ambil ulang";
+      status.textContent = "Periksa pratinjau, lalu simpan.";
+    }
+
+    galleryOpen.addEventListener("click", () => {
+      if (category.reportValidity()) galleryFile.click();
+    });
+    galleryFile.addEventListener("change",async () => {
+      const file = galleryFile.files?.[0];
+      galleryFile.value = "";
+      if (!file || galleryOpen.disabled || !category.reportValidity()) return;
+      const shutterWasDisabled = shutter.disabled;
+      galleryOpen.disabled = open.disabled = category.disabled = shutter.disabled = save.disabled = true;
+      status.textContent = "Memproses foto galeri dan GPS…";
+      try {
+        const frame = await decodeCampinaGalleryPhoto(file);
+        const geo = await getGeo();
+        const at = Math.floor(gallery.clock.issuedAt + performance.now() - clockOpenedAt);
+        const label = gallery.groups.find(group => group.key === category.value).label;
+        const blob = await createCampinaEvidencePhoto(frame,"TL · " + label,{...geo,at,address:"",source:"gallery"},
+          gallery.outlet,session?.profile.name || "");
+        if (form.isConnected) showDraft(blob,geo,at);
+      } catch (error) {
+        if (form.isConnected) status.textContent = error.message;
+      } finally {
+        galleryOpen.disabled = open.disabled = category.disabled = false;
+        shutter.disabled = shutter.hidden || shutterWasDisabled;
+        save.disabled = !draft;
+      }
+    });
+
     category.addEventListener("change", () => {
       resetPhoto();
-      status.textContent = "Buka kamera untuk kategori yang dipilih.";
+      status.textContent = "Ambil foto atau pilih dari galeri untuk kategori ini.";
     });
     open.addEventListener("click",async () => {
       if (!category.reportValidity()) return;
@@ -1072,7 +1116,7 @@
         return;
       }
       resetPhoto();
-      open.disabled = category.disabled = true;
+      galleryOpen.disabled = open.disabled = category.disabled = true;
       status.textContent = "Menyiapkan kamera dan GPS…";
       locationPromise = getGeo().then(geo => ({ geo, received:performance.now() }), error => ({ error }));
       try {
@@ -1093,13 +1137,13 @@
           status.textContent = error.message || "Kamera belum bisa dibuka.";
         }
       } finally {
-        open.disabled = category.disabled = false;
+        galleryOpen.disabled = open.disabled = category.disabled = false;
       }
     });
 
     shutter.addEventListener("click",async () => {
       if (shutter.disabled || !form.isConnected) return;
-      shutter.disabled = open.disabled = category.disabled = true;
+      galleryOpen.disabled = shutter.disabled = open.disabled = category.disabled = true;
       const frame = document.createElement("canvas");
       try {
         if (!video.videoWidth || !video.videoHeight) throw new Error("Tunggu sampai kamera siap.");
@@ -1115,28 +1159,19 @@
         const blob = await createCampinaEvidencePhoto(frame,"TL · " + label,{...geo,at,address:""},
           gallery.outlet,session?.profile.name || "");
         if (!form.isConnected) return;
-        stopTeamCamera();
-        video.srcObject = null;
-        video.hidden = shutter.hidden = true;
-        draft = { evidenceId:crypto.randomUUID(), category:category.value, blob, geo, at };
-        teamPreviewUrl = URL.createObjectURL(blob);
-        preview.src = teamPreviewUrl;
-        preview.hidden = false;
-        save.disabled = false;
-        open.innerHTML = glyph("camera") + " Ambil ulang";
-        status.textContent = "Periksa pratinjau, lalu simpan.";
+        showDraft(blob,geo,at);
       } catch (error) {
         if (form.isConnected) status.textContent = error.message;
         shutter.disabled = false;
       } finally {
-        open.disabled = category.disabled = false;
+        galleryOpen.disabled = open.disabled = category.disabled = false;
       }
     });
 
     form.addEventListener("submit",async event => {
       event.preventDefault();
       if (!draft || save.disabled) return;
-      save.disabled = category.disabled = open.disabled = true;
+      galleryOpen.disabled = save.disabled = category.disabled = open.disabled = true;
       status.textContent = "Menyimpan foto ke shift SPG…";
       const { blob, ...stamp } = draft;
       try {
@@ -1156,7 +1191,7 @@
         if (form.isConnected && error.code !== "SESSION_CHANGED") status.textContent = error.message;
       } finally {
         save.disabled = !draft;
-        category.disabled = open.disabled = false;
+        galleryOpen.disabled = category.disabled = open.disabled = false;
       }
     });
   }
@@ -1383,7 +1418,7 @@
           <h3>Bukti pembelian</h3>
           ${usesField() ? `<div id="receipt-preview">${field.photoField("SALE","receipt","Foto nota pembelian")}</div>${field.photoField("SALE","activity","Foto Selling Activity")}` : `<div class="photo-box" id="receipt-preview">${receiptDataUrl ? `<img src="${esc(receiptDataUrl)}" alt="Foto struk"><b>Bukti struk siap dikirim</b>` : `<div class="photo-ico">${glyph("receipt")}</div><b>Foto struk wajib diunggah</b><small>Pastikan nominal dan detail terbaca.</small>`}
             ${readingReceipt ? "<small>Memproses foto…</small>" : ""}
-            ${locked ? "" : `<label class="btn btn-light btn-sm">${receiptDataUrl ? "Ganti foto" : "Ambil / pilih foto"}<input id="receipt-file" type="file" accept="image/*" capture="environment" hidden></label>`}
+            ${locked ? "" : `<label class="btn btn-light btn-sm">${receiptDataUrl ? "Ambil ulang" : "Buka kamera"}<input id="receipt-file" type="file" accept="image/*" capture="environment" hidden></label><label class="btn btn-light btn-sm">Unggah dari galeri<input id="receipt-gallery" type="file" accept="image/*" hidden></label>`}
           </div>`}
         </div>
         <div class="field"><label for="sale-receipt-time">Jam pembelian pada struk</label><input type="time" id="sale-receipt-time" value="${esc(saleReceiptTime)}" ${required} ${locked ? "disabled" : ""}></div>
@@ -2092,8 +2127,8 @@
         }
       }
     });
-    $("#selfie-file")?.addEventListener("change", event => selectPhoto(event, "selfie"));
-    $("#receipt-file")?.addEventListener("change", event => selectPhoto(event, "receipt"));
+    for (const id of ["selfie-file","selfie-gallery"]) $("#" + id)?.addEventListener("change", event => selectPhoto(event,"selfie"));
+    for (const id of ["receipt-file","receipt-gallery"]) $("#" + id)?.addEventListener("change", event => selectPhoto(event,"receipt"));
     $("#submit-checkin")?.addEventListener("click", submitCheckin);
     const saleForm = $("#sale-form");
     if (saleForm) bindPointOfSale(saleForm);
@@ -2108,10 +2143,8 @@
     const requestCheckIn = data.activeCheckIn?.checkInId;
     if (isSelfie) {
       readingSelfie = true;
-      selfieDataUrl = "";
     } else {
       readingReceipt = true;
-      receiptDataUrl = "";
     }
     render();
     try {
