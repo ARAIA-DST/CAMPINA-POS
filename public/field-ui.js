@@ -45,6 +45,7 @@ async function createCampinaEvidencePhoto(frame, label, metadata, outletName, pe
 
 function createCampinaField({ api, redraw, project, resetSale, notify, escape, format, icon, config, showModal, hideModal }) {
   let database;
+  let localLoading = false;
   let account;
   let profile;
   let clock;
@@ -136,6 +137,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     previews.forEach(url => URL.revokeObjectURL(url));
     previews.clear();
     profile = account = clock = null;
+    localLoading = false;
     running = staging = false;
     mode = "POS";
     chosenStore = currentError = "";
@@ -164,14 +166,26 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     });
   }
 
+  async function loadDraftPreviews(owner, drafts) {
+    const ids = [...new Set(Object.values(drafts || {}).map(photo => photo.id))];
+    const photos = await Promise.allSettled(ids.map(id => read("photos",id)));
+    return photos.flatMap(result => result.status === "fulfilled" && result.value?.owner === owner && result.value.blob
+      ? [result.value] : []);
+  }
+
   async function start(person) {
     clear();
     profile = person;
+    localLoading = true;
     const mark = generation;
     try {
       const cached = await read("accounts", person.userId);
       if (mark !== generation) return;
+      const photos = await loadDraftPreviews(person.userId,cached?.drafts);
+      if (mark !== generation) return;
+      photos.forEach(photo => previews.set(photo.id,URL.createObjectURL(photo.blob)));
       account = cached;
+      localLoading = false;
       addressCache = cached?.locations || [];
       chosenStore = String(account?.stores[0]?.storeId || "");
       if (account) { project(account); redraw(); }
@@ -189,6 +203,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       updateStatus();
     } catch (error) {
       if (mark !== generation) return;
+      localLoading = false;
       currentError = error.message;
       redraw();
       schedule(retryMs);
@@ -213,6 +228,17 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     clock = { grant:fresh.clock, started:startTime + (performance.now() - startTime) / 2 };
     workerClock({ kind:"field-clock-set", owner, grant:clock.grant, elapsed:performance.now()-clock.started });
     const updated = await write(owner, record => {
+      const queued = record.queue[0];
+      if (profile.outletClaim && !fresh.state && record.queue.length === 1 && queued.type === "CHECKIN") {
+        const storeId = queued.payload.program.config.storeId;
+        const offset = fresh.stores.find(store => String(store.storeId) === String(storeId))?.program?.config.poolOffset;
+        if (Number.isSafeInteger(offset) && offset !== queued.payload.poolOffset) {
+          // Only the initial event can be pending before the outlet is confirmed.
+          const event = { ...queued, payload:{ ...queued.payload, poolOffset:offset } };
+          record = { ...record, queue:[event],
+            state:rules.initialize(event,{ ...queued.payload.program.config, poolOffset:offset }) };
+        }
+      }
       const advanced = record.state?.shiftId !== localBefore?.shiftId || record.state?.seq !== localBefore?.seq;
       return { ...record, legacyShift:fresh.legacyShift, products:fresh.products,
         batchedEvidence:fresh.batchedEvidence === true, manualLucky:fresh.manualLucky === true,
@@ -234,7 +260,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
 
   function schedule(delay = 0) {
     clearTimeout(retryTimer);
-    if (profile && navigator.onLine && !syncBlocked) {
+    if (profile && !localLoading && navigator.onLine && !syncBlocked) {
       retryTimer = setTimeout(drain, Math.max(delay, retryAfter - performance.now()));
     }
   }
@@ -349,6 +375,9 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
         syncBlocked = true;
         if (error.code === "OUTLET_EXPIRED") {
           claimExpired = true;
+          currentError = error.message;
+        } else if (error.code === "OUTLET_RESUME_BUSY") {
+          forceRefresh = true;
           currentError = error.message;
         } else if (error.code === "SESSION_EXPIRED") currentError = "Sinkronisasi tertunda. Silakan login kembali saat online.";
         else {
@@ -841,7 +870,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
       if (target.hasAttribute("data-field-retake-checkout") && recoverCheckout) camera("CHECKOUT","selfie",recoverCheckout);
       if (target.dataset.fieldMode && !staging) { mode = target.dataset.fieldMode; redraw(); }
       if (target.hasAttribute("data-field-retry")) {
-        forceRefresh = !clock || (state()?.phase === "LUCKY" && !account?.manualLucky);
+        forceRefresh ||= !clock || (state()?.phase === "LUCKY" && !account?.manualLucky);
         syncBlocked = false;
         retryAfter = 0;
         retryMs = 1500;
@@ -897,6 +926,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
   }
 
   return { clear,start,schedule,updateStatus,stopCamera,render,bind,photoField,sellingProducts,pending,canAbandonClaim:() => claimExpired,
+    loadingLocal:() => localLoading,
     sale:(items,receipt) => commit("SALE",{ items, ...receipt }), available:sku => state()?.stock?.selling[sku] || 0,
     active:() => Boolean(profile), state };
 }
