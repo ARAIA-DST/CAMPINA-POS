@@ -303,6 +303,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       const advanced = record.state?.shiftId !== localBefore?.shiftId || record.state?.seq !== localBefore?.seq;
       return { ...record, clockAnchor, legacyShift:fresh.legacyShift, products:fresh.products,
         batchedEvidence:fresh.batchedEvidence === true, manualLucky:fresh.manualLucky === true,
+        sugarconeInDraw:fresh.sugarconeInDraw === true,
         stores:record.queue.length || advanced ? record.stores : fresh.stores,
         state:record.queue.length || advanced ? record.state : fresh.state };
     });
@@ -310,7 +311,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     const needsRedraw = !account || (account.queue[0]?.type === "CHECKIN" && updated.queue[0]?.type !== "CHECKIN") ||
       account.state?.shiftId !== updated.state?.shiftId ||
       account.state?.seq !== updated.state?.seq || account.manualLucky !== updated.manualLucky ||
-      account.legacyShift !== updated.legacyShift ||
+      account.sugarconeInDraw !== updated.sugarconeInDraw || account.legacyShift !== updated.legacyShift ||
       (!updated.state && JSON.stringify(account.stores) !== JSON.stringify(updated.stores));
     account = updated;
     if (!account.stores.some(row => String(row.storeId) === chosenStore)) chosenStore = String(account.stores[0]?.storeId || "");
@@ -454,11 +455,13 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
         }));
         if (mark !== generation) return;
         const { splitEvidence, ...operation } = event;
+        const commitWithPhotos = event.type === "LUCKY" && event.payload.sugarconeInDraw === true
+          ? "fieldCommitLuckyDraw" : "fieldCommitWithPhotos";
         let result;
         if (batch && !splitEvidence) {
           const photoUploads = Object.fromEntries(photos.filter(([, ,url]) => url).map(([slot, ,url]) => [slot,url]));
           sentBatch = Object.keys(photoUploads).length > 0;
-          result = await api("fieldCommitWithPhotos",{ ...operation, photoUploads });
+          result = await api(commitWithPhotos,{ ...operation, photoUploads });
         } else {
           for (const [slot,photo,url] of photos) {
             if (!url) continue;
@@ -469,7 +472,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
             if (mark !== generation) return;
           }
           result = batch
-            ? await api("fieldCommitWithPhotos",{ ...operation, photoUploads:{} })
+            ? await api(commitWithPhotos,{ ...operation, photoUploads:{} })
             : await api("fieldCommit",operation);
         }
         if (mark !== generation) return;
@@ -563,7 +566,8 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
 
   function supportsGallery(type, slot) {
     return (type === "SALE" && (slot === "receipt" || slot === "activity")) ||
-      (type === "LUCKY" && slot === "gift") || (type === "SAMPLE" && slot === "activity");
+      (type === "LUCKY" && slot === "gift") || (type === "SAMPLE" && slot === "activity") ||
+      (type === "REFILL" && slot === "delivery");
   }
 
   function photoField(type, slot, label) {
@@ -1004,19 +1008,24 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
   }
 
   function luckyView() {
-    const current = state(), draw = rules.manualLuckyPreview(current);
+    const current = state();
+    const sugarconeInDraw = account.sugarconeInDraw === true;
+    const draw = rules.manualLuckyPreview(current,sugarconeInDraw);
+    const ruleInput = sugarconeInDraw ? '<input type="hidden" name="sugarconeInDraw" value="yes">' : "";
     const refill = button("Refill gimmick",'data-field-mode="REFILL"');
     if (mode === "REFILL") return refillView();
     if (!account.manualLucky) return section("Lucky Dip", "<p>Sinkronkan aplikasi untuk mencatat hasil Lucky Dip.</p>");
     if (draw.error) return section("Lucky Dip",`<p>${e(draw.error)}</p>${refill}`);
-    if (!current.pending.eligible) return section("Lucky Dip", form("LUCKY","<p>Struk ini tidak memuat SKU promo. Tidak ada undian atau gimmick yang perlu dicatat.</p>","Kembali ke POS"));
+    if (!current.pending.eligible) return section("Lucky Dip", form("LUCKY",ruleInput + "<p>Struk ini tidak memuat SKU promo. Tidak ada undian atau gimmick yang perlu dicatat.</p>","Kembali ke POS"));
     const choices = [["no-prize","Belum beruntung"], ...draw.available.map(key => [key,`${rules.gifts[key]} · ${format(draw.inventory[key])} tersedia`])];
     const result = Array.from({length:draw.count}, (_,i) => `<li class="field-draw-choice">
       <label class="field"><span>Undian ${i+1}</span><select required name="giftChoice" data-lucky-gift aria-label="Hasil undian ${i+1}">
       <option value="">Pilih hasil</option>${choices.map(([key,label]) => `<option value="${e(key)}" ${key === "no-prize" ? "" : `data-stock="${draw.inventory[key]}"`} ${luckyChoices[i] === key ? "selected" : ""}>${e(label)}</option>`).join("")}
       </select></label><span data-lucky-icon>${giftIcon(luckyChoices[i])}</span></li>`).join("");
-    return section("Lucky Dip",form("LUCKY",`<p class="field-gift-summary">${giftIcon("sugarcone")}<span>${draw.count} kesempatan Lucky Dip · ${draw.direct} Sugarcone bonus langsung</span></p>
-      <p class="subhead">Catat hasil setiap undian yang sudah dilakukan di outlet.</p>
+    const summary = sugarconeInDraw ? draw.count + " kesempatan Lucky Dip" :
+      draw.count + " kesempatan Lucky Dip · " + draw.direct + " Sugarcone bonus langsung";
+    return section("Lucky Dip",form("LUCKY",`${ruleInput}<p class="field-gift-summary">${sugarconeInDraw ? icon("basket") : giftIcon("sugarcone")}<span>${e(summary)}</span></p>
+      <p class="subhead">Catat hasil setiap undian yang sudah dilakukan di outlet.${sugarconeInDraw ? " Sugarcone termasuk dalam pilihan hadiah undian." : ""}</p>
       <ul class="field-draws">${result}</ul>${photoField("LUCKY","gift","Foto bukti aktivitas Lucky Dip")}`,"Simpan dan kembali ke POS") + refill);
   }
 
@@ -1169,8 +1178,10 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       if (!type) return;
       event.preventDefault();
       const fields = new FormData(event.target);
-      const payload = type === "LUCKY" ? { luckyOutcomes:fields.getAll("giftChoice") } : {};
+      const payload = type === "LUCKY" ? { luckyOutcomes:fields.getAll("giftChoice"),
+        ...(fields.get("sugarconeInDraw") === "yes" ? { sugarconeInDraw:true } : {}) } : {};
       fields.delete("giftChoice");
+      fields.delete("sugarconeInDraw");
       for (const [key,value] of fields) {
         const [group,item] = key.split("/");
         if (item) (payload[group] ||= {})[item] = Number(value);
