@@ -1,3 +1,23 @@
+async function decodeCampinaGalleryPhoto(file) {
+  if (file.type && (!file.type.startsWith("image/") || file.type === "image/svg+xml")) {
+    throw new Error("Pilih file foto dari galeri.");
+  }
+  if (file.size > 20 * 1024 * 1024) throw new Error("Pilih foto galeri dengan ukuran maksimal 20 MB.");
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    try { await img.decode(); }
+    catch { throw new Error("Foto tidak terbaca. Coba pilih foto lain atau gunakan JPG, PNG, atau WebP."); }
+    if (!img.naturalWidth || !img.naturalHeight || img.naturalWidth * img.naturalHeight > 64_000_000) {
+      throw new Error("Resolusi foto tidak didukung. Coba pilih foto yang lebih kecil.");
+    }
+    return img;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 async function createCampinaEvidencePhoto(frame, label, metadata, outletName, personName) {
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
@@ -372,6 +392,8 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     }
     const retake = document.getElementById("field-checkout-retake");
     if (retake) retake.hidden = !recoverCheckout;
+    const retakeGallery = document.getElementById("field-checkout-gallery");
+    if (retakeGallery) retakeGallery.hidden = !recoverCheckout;
     const report = document.getElementById("field-report-whatsapp");
     if (report) report.hidden = Boolean(pending());
     const pendingReport = document.getElementById("field-report-pending");
@@ -564,10 +586,10 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     return (type === "CHECKIN" ? "store/" + chosenStore : state()?.shiftId || "") + "/" + type + "/" + slot;
   }
 
-  function supportsGallery(type, slot) {
-    return (type === "SALE" && (slot === "receipt" || slot === "activity")) ||
-      (type === "LUCKY" && slot === "gift") || (type === "SAMPLE" && slot === "activity") ||
-      (type === "REFILL" && slot === "delivery");
+  function galleryPicker(type, slot, label, repair = false) {
+    return `<button type="button" class="btn btn-light btn-sm" data-field-pick-gallery
+      ${repair ? 'id="field-checkout-gallery" hidden' : ""} aria-label="Unggah dari galeri · ${e(label)}">Unggah dari galeri</button>
+      <span hidden><input type="file" accept="image/*" data-field-gallery="${e(type)}" data-field-slot="${e(slot)}"${repair ? " data-field-gallery-repair" : ""}></span>`;
   }
 
   function photoField(type, slot, label) {
@@ -578,9 +600,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       ${preview ? `<img src="${preview}" alt="${e(label)}">` : ""}
       <b>${e(label)}</b><small>${ref ? (ref.source === "gallery" ? "Foto galeri tersimpan di perangkat" : "Foto tersimpan di perangkat") : required ? "Foto wajib" : "Foto opsional"}</small>
       <button type="button" class="btn btn-light btn-sm" data-field-camera="${type}" data-field-slot="${e(slot)}">${ref ? "Ambil ulang" : "Buka kamera"}</button>
-      ${supportsGallery(type,slot) ? `<button type="button" class="btn btn-light btn-sm" data-field-pick-gallery
-        aria-label="Unggah dari galeri · ${e(label)}">Unggah dari galeri</button>
-        <span hidden><input type="file" accept="image/*" data-field-gallery="${type}" data-field-slot="${e(slot)}"></span>` : ""}
+      ${galleryPicker(type,slot,label)}
     </div>`;
   }
 
@@ -594,32 +614,16 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     if (box) box.outerHTML = photoField(type,slot,box.querySelector("b").textContent);
   }
 
-  async function decodeGalleryPhoto(file) {
-    if (file.type && (!file.type.startsWith("image/") || file.type === "image/svg+xml")) {
-      throw new Error("Pilih file foto dari galeri.");
-    }
-    if (file.size > 20 * 1024 * 1024) throw new Error("Pilih foto galeri dengan ukuran maksimal 20 MB.");
-    const url = URL.createObjectURL(file);
-    try {
-      const img = new Image();
-      img.src = url;
-      try { await img.decode(); }
-      catch { throw new Error("Foto tidak terbaca. Coba pilih foto lain atau gunakan JPG, PNG, atau WebP."); }
-      if (!img.naturalWidth || !img.naturalHeight || img.naturalWidth * img.naturalHeight > 64_000_000) {
-        throw new Error("Resolusi foto tidak didukung. Coba pilih foto yang lebih kecil.");
-      }
-      return img;
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-  }
-
   async function selectGalleryPhoto(input) {
     const file = input.files?.[0];
     input.value = "";
     const { fieldGallery:type, fieldSlot:slot } = input.dataset;
     const shift = state();
-    if (!file || !shift || !supportsGallery(type,slot) || !rules.photoSlots(type,shift).includes(slot)) return;
+    const selectedStore = chosenStore;
+    const outlet = type === "CHECKIN" ? store()?.program?.config : shift?.config;
+    const repair = input.hasAttribute("data-field-gallery-repair");
+    const retryId = repair ? recoverCheckout : "";
+    if (!file || !outlet || (repair && !retryId) || !rules.photoSlots(type,shift).includes(slot)) return;
     if (!canEnterActivity()) return notify("Hubungkan sesi untuk mulai mengambil foto.","error");
     if (galleryUpload || staging) return notify("Tunggu foto atau aktivitas yang sedang diproses.","error");
     const key = draftKey(type,slot);
@@ -627,32 +631,38 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     const owner = profile.userId;
     const mark = generation;
     const upload = galleryUpload = {};
-    const box = input.closest(".field-photo");
-    const label = box.querySelector("b").textContent;
+    const box = input.closest(".field-photo, .field-strip");
+    const label = repair ? "Selfie check-out" : box.querySelector("b").textContent;
     const button = box.querySelector("[data-field-pick-gallery]");
     button.disabled = true;
     button.textContent = "Memproses foto…";
     try {
-      const frame = await decodeGalleryPhoto(file);
+      const frame = await decodeCampinaGalleryPhoto(file);
       if (mark !== generation) return;
       if (!hasClock()) {
         if (!navigator.onLine) throw new Error("Sambungkan perangkat untuk sinkronisasi waktu sebelum mengunggah foto.");
         await refresh();
       }
       if (mark !== generation) return;
-      const geo = await automaticGps();
+      const geo = await automaticGps().catch(error => {
+        if (type !== "CLOSING") throw error;
+        return { lat:null, lng:null, accuracy:null };
+      });
       if (mark !== generation) return;
-      const metadata = { ...geo, at:currentStamp(), clock:clock.grant, address:outletAddress(), source:"gallery" };
-      const blob = await createCampinaEvidencePhoto(frame,label,metadata,shift.config.storeName,profile.name);
+      const metadata = { ...geo, at:currentStamp(), clock:clock.grant, address:outlet.address || "", source:"gallery" };
+      const blob = await createCampinaEvidencePhoto(frame,label,metadata,outlet.storeName,profile.name);
       if (mark !== generation) return;
       const photo = { id:crypto.randomUUID(), owner, type, label, metadata, blob };
       const updated = await write(owner, record => {
-        if (record.state?.shiftId !== shift.shiftId || record.state?.seq !== shift.seq ||
+        if (retryId) return replaceCheckout(record,retryId,photo);
+        if (record.state?.shiftId !== shift?.shiftId || record.state?.seq !== shift?.seq ||
+            (type === "CHECKIN" && chosenStore !== selectedStore) ||
             record.drafts[key]?.id !== priorId) throw new Error("Aktivitas atau foto sudah berubah. Pilih foto kembali.");
         return { ...record, drafts:{ ...record.drafts,[key]:{ id:photo.id,...metadata } } };
       },photo);
       if (mark !== generation) return;
-      showPhotoDraft(type,slot,key,photo,updated);
+      if (retryId) resumeCheckoutWithPhoto(updated);
+      else showPhotoDraft(type,slot,key,photo,updated);
       notify("Foto galeri tersimpan di perangkat.","success");
     } catch (error) {
       if (mark === generation) notify(error.message,"error");
@@ -744,6 +754,15 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
         photos:{ selfie:{ id:photo.id,...photo.metadata } } }] };
   }
 
+  function resumeCheckoutWithPhoto(updated) {
+    account = updated;
+    recoverCheckout = currentError = "";
+    syncBlocked = false;
+    project(account);
+    redraw();
+    schedule();
+  }
+
   async function camera(type, slot, retryId = "") {
     if (galleryUpload) return notify("Tunggu foto galeri selesai diproses.","error");
     if (!canEnterActivity()) return notify("Hubungkan sesi untuk mulai mengambil foto.","error");
@@ -814,13 +833,8 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
           }), photo);
           if (mark !== generation) return;
           if (retryId) {
-            account = updated;
-            recoverCheckout = currentError = "";
-            syncBlocked = false;
-            project(account);
             hideModal();
-            redraw();
-            schedule();
+            resumeCheckoutWithPhoto(updated);
             return;
           }
           if (/Android/i.test(navigator.userAgent)) download(photo);
@@ -940,7 +954,8 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       ${button("Coba sinkronkan",'id="field-retry" data-field-retry hidden')}
       ${button("Sinkronkan tanpa foto opsional",'id="field-optional-photo" data-field-optional-photo hidden')}
       ${button("Login kembali",'id="field-login" data-action="field-login" hidden')}
-      ${button("Ambil ulang selfie check-out",'id="field-checkout-retake" data-field-retake-checkout hidden')}</div>`;
+      ${button("Ambil ulang selfie check-out",'id="field-checkout-retake" data-field-retake-checkout hidden')}
+      ${galleryPicker("CHECKOUT","selfie","Selfie check-out",true)}</div>`;
   }
   function form(type, body, label) {
     return `<form data-field-form="${type}">${body}<button class="btn btn-primary" type="submit">${e(label)}</button></form>`;
@@ -1002,7 +1017,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     const selected = store()?.program?.config;
     const outlet = profile?.outletClaim ? `<p><strong>${e(selected?.storeName || store()?.storeName || "")}</strong> · ${e(selected?.kp || "")}</p><p>${e(profile.name)}</p>`
       : `<label class="field">Outlet penugasan<select id="field-store">${options || '<option value="">Belum ada penugasan</option>'}</select></label>`;
-    const body = outlet + `<p class="subhead">Ambil selfie check-in. GPS direkam otomatis.</p>
+    const body = outlet + `<p class="subhead">Ambil atau unggah selfie check-in. GPS direkam otomatis.</p>
       ${selected ? form("CHECKIN",photoField("CHECKIN","selfie","Selfie check-in"),"Simpan check-in") : "<p>Konfigurasi target, TL, dan SKU outlet belum lengkap.</p>"}`;
     return section("Check-in",body);
   }
@@ -1087,7 +1102,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     else if (phase === "OPENING") body = stockView("OPENING");
     else if (phase === "LUCKY") body = luckyView();
     else if (phase === "BREAK") body = section("Istirahat",form("RESUME","<p>Shift dijeda. Lanjutkan untuk membuka POS dan Sampling.</p>","Lanjutkan shift"));
-    else if (phase === "CHECKOUT") body = section("Check-out",form("CHECKOUT","<p>Ambil selfie check-out. Setelah tersinkron, report WhatsApp dapat dikirim dari mana saja.</p>" + photoField("CHECKOUT","selfie","Selfie check-out"),"Simpan check-out"));
+    else if (phase === "CHECKOUT") body = section("Check-out",form("CHECKOUT","<p>Ambil atau unggah selfie check-out. Setelah tersinkron, report WhatsApp dapat dikirim dari mana saja.</p>" + photoField("CHECKOUT","selfie","Selfie check-out"),"Simpan check-out"));
     else {
       const controls = [["POS","Input Sales","receipt"],["SAMPLE","Free Sampling","package"],["REFILL","Refill","plus"],
         ["BREAK","Istirahat","clock"],["CLOSING","Closing","check"],["ARCHIVE","Arsip foto","camera"]];
@@ -1125,7 +1140,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       if (!target) return;
       if (target.hasAttribute("data-field-pick-gallery")) {
         if (!canEnterActivity()) return notify("Hubungkan sesi untuk mulai mengambil foto.","error");
-        if (!galleryUpload && !staging) target.closest(".field-photo").querySelector("[data-field-gallery]").click();
+        if (!galleryUpload && !staging) target.closest(".field-photo, .field-strip").querySelector("[data-field-gallery]").click();
         return;
       }
       if (target.hasAttribute("data-field-optional-photo")) removeOptionalPhoto();
