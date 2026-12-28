@@ -273,12 +273,13 @@
     if (!result.ok) {
       const error = new Error(result.message || "Permintaan tidak berhasil.");
       error.code = result.code || "REQUEST_FAILED";
-      if (auth && retrySession && requestSession?.credential && error.code === "SESSION_EXPIRED") {
+      if (auth && retrySession && requestSession?.credential &&
+          (error.code === "SESSION_EXPIRED" || error.code === "OUTLET_EXPIRED")) {
         if (requestSession.token === body.token) {
           let renewal = outletRenewals.get(requestSession);
           if (!renewal) {
             renewal = api("outletResume",requestSession.credential,false).then(renewed => {
-              if (session !== requestSession) throw Object.assign(new Error("Sesi telah berganti."),{code:"SESSION_CHANGED"});
+              if (session !== requestSession || !hasOutletCredential(requestSession.credential)) throw Object.assign(new Error("Sesi telah berganti."),{code:"SESSION_CHANGED"});
               requestSession.token = renewed.token;
               saveSession(requestSession);
             }).finally(() => outletRenewals.delete(requestSession));
@@ -318,6 +319,14 @@
   function storedOutletCredential() {
     try { return JSON.parse(localStorage.getItem(outletCredentialKey) || "null"); }
     catch { return null; }
+  }
+
+  function hasOutletCredential(credential) {
+    return storedOutletCredential()?.claimId === credential.claimId;
+  }
+
+  function removeOutletCredential(credential) {
+    if (hasOutletCredential(credential)) localStorage.removeItem(outletCredentialKey);
   }
 
   function stopOutletChoices() {
@@ -371,9 +380,9 @@
     event.preventDefault();
     const form = event.currentTarget;
     if (storedOutletCredential()) {
-      $("#outlet-submit").disabled = true;
-      $("#outlet-resume").hidden = false;
-      return toast("Lanjutkan sesi outlet yang tersimpan di perangkat ini.","error");
+      loginScreen();
+      restoreOutlet();
+      return;
     }
     const selection = { kp:form.kp.value, storeId:form.outlet.value, name:form.spgName.value.trim() };
     if (!selection.kp || !selection.storeId || !selection.name) return toast("Lengkapi KP, outlet, dan nama.", "error");
@@ -381,18 +390,28 @@
     form.dataset.busy = "true";
     button.disabled = true;
     button.textContent = "Memeriksa lokasi dan outlet…";
+    let credential;
     try {
       const geo = await getGeo();
-      const credential = { claimId:crypto.randomUUID(), deviceSecret:(crypto.randomUUID()+crypto.randomUUID()).replaceAll("-","") };
+      if (!form.isConnected) return;
+      if (storedOutletCredential()) {
+        loginScreen();
+        restoreOutlet();
+        return;
+      }
+      credential = { claimId:crypto.randomUUID(), deviceSecret:(crypto.randomUUID()+crypto.randomUUID()).replaceAll("-","") };
       localStorage.setItem(outletCredentialKey,JSON.stringify(credential));
       const auth = await api("outletClaim", { ...selection, ...credential, geo }, false);
-      await enterOutlet(auth, credential);
+      if (form.isConnected && hasOutletCredential(credential)) await enterOutlet(auth, credential);
     } catch (error) {
       if (!form.isConnected) return;
+      if (credential && ["OUTLET_TAKEN","REQUEST_FAILED","OUTLET_EXPIRED","FIELD_PHOTO_LOCATION"].includes(error.code)) removeOutletCredential(credential);
+      if (storedOutletCredential()) {
+        loginScreen(error.message);
+        return;
+      }
       $("#outlet-status").textContent = error.message;
-      if (["OUTLET_TAKEN","REQUEST_FAILED","OUTLET_EXPIRED","FIELD_PHOTO_LOCATION"].includes(error.code)) localStorage.removeItem(outletCredentialKey);
-      else $("#outlet-resume").hidden = !storedOutletCredential();
-      button.disabled = !!storedOutletCredential();
+      button.disabled = false;
       button.textContent = "Lanjut foto check-in";
       delete form.dataset.busy;
       if (error.code === "OUTLET_TAKEN") {
@@ -411,36 +430,55 @@
     await field.start(auth.profile);
   }
 
+  function restoreOutlet() {
+    const button = $("#outlet-resume");
+    if (!session && navigator.onLine && button && !button.disabled) resumeOutlet(button);
+  }
+
   async function resumeOutlet(button) {
     const credential = storedOutletCredential();
-    if (!credential) return;
+    if (!credential || button.disabled) return;
+    const status = $("#outlet-status");
     button.disabled = true;
+    button.textContent = "Memulihkan sesi…";
+    status.textContent = "Memuat kembali outlet dan draft foto.";
     try {
-      await enterOutlet(await api("outletResume",credential,false),credential);
+      const auth = await api("outletResume",credential,false);
+      if (button.isConnected && !session && hasOutletCredential(credential)) await enterOutlet(auth,credential);
     } catch (error) {
-      if (["OUTLET_EXPIRED","SESSION_EXPIRED"].includes(error.code)) {
-        localStorage.removeItem(outletCredentialKey);
-        button.hidden = true;
-        $("#outlet-submit").disabled = false;
+      if (!button.isConnected || !hasOutletCredential(credential)) return;
+      if (error.code === "SESSION_EXPIRED") {
+        removeOutletCredential(credential);
+        loginScreen(error.message);
+        return;
       }
-      $("#outlet-status").textContent = error.message;
-      button.disabled = false;
+      status.textContent = error.message;
+    } finally {
+      if (button.isConnected) {
+        button.disabled = false;
+        button.textContent = "Coba lanjutkan sesi";
+      }
     }
   }
 
-  function outletLoginForm() {
+  function outletLoginForm(message) {
+    if (CFG.apiUrl && storedOutletCredential()) {
+      const status = message || (navigator.onLine ? "Sesi tersimpan di browser ini." : "Sesi tersimpan. Sambungkan internet untuk melanjutkan.");
+      return `<div class="login-form"><h2>Lanjutkan shift SPG</h2>
+        <p id="outlet-status" role="status">${esc(status)}</p>
+        <button type="button" class="btn btn-primary btn-block" id="outlet-resume">Lanjutkan sesi</button></div>`;
+    }
     return `<form class="login-form" id="outlet-form">
       <h2>Mulai shift SPG</h2>
       <div class="field"><label for="outlet-kp">KP</label><select id="outlet-kp" name="kp" required><option value="">Pilih KP</option></select></div>
       <div class="field"><label for="outlet-store">Outlet</label><select id="outlet-store" name="outlet" required disabled><option value="">Pilih KP terlebih dahulu</option></select></div>
       <div class="field"><label for="outlet-name">Nama lengkap SPG</label><input id="outlet-name" name="spgName" type="text" autocomplete="name" minlength="2" maxlength="100" required></div>
-      <button type="submit" class="btn btn-primary btn-block" id="outlet-submit" ${CFG.apiUrl && !storedOutletCredential() ? "" : "disabled"}>Lanjut foto check-in</button>
-      <button type="button" class="btn btn-light btn-block" id="outlet-resume" ${storedOutletCredential() && CFG.apiUrl ? "" : "hidden"}>Lanjutkan sesi di perangkat ini</button>
-      <p id="outlet-status" role="status">${CFG.apiUrl ? (storedOutletCredential() ? "Lanjutkan sesi outlet yang tersimpan sebelum memilih outlet baru." : "") : "Hubungkan aplikasi ke backend untuk memilih outlet."}</p>
+      <button type="submit" class="btn btn-primary btn-block" id="outlet-submit" ${CFG.apiUrl ? "" : "disabled"}>Lanjut foto check-in</button>
+      <p id="outlet-status" role="status">${esc(message || (CFG.apiUrl ? "" : "Hubungkan aplikasi ke backend untuk memilih outlet."))}</p>
     </form>`;
   }
 
-  function loginScreen() {
+  function loginScreen(message = "") {
     const connected = !!CFG.apiUrl;
     $("#app").innerHTML = `
       <main class="login-page">
@@ -458,7 +496,7 @@
           </div>
         </section>
         <section class="login-panel bento-card">
-          ${!DESK_ENTRY ? outletLoginForm() : `<form class="login-form" id="login-form">
+          ${!DESK_ENTRY ? outletLoginForm(message) : `<form class="login-form" id="login-form">
             <div class="icon-well login-lock">${glyph("shield")}</div>
             <h2>Masuk Client, TL, dan Admin</h2><p>Gunakan username dan password akun Anda.</p>
             <div class="field"><label for="username">Username</label><input id="username" name="username" autocomplete="username" minlength="4" maxlength="60" placeholder="Minimal 4 karakter" required></div>
@@ -473,11 +511,11 @@
       </main>`;
     stopOutletChoices();
     $("#login-form")?.addEventListener("submit", doLogin);
+    $("#outlet-resume")?.addEventListener("click",event => resumeOutlet(event.currentTarget));
     const outletForm = $("#outlet-form");
     if (!outletForm || !CFG.apiUrl) return;
     outletForm.kp.addEventListener("change", () => loadAvailableOutlets(outletForm,true));
     outletForm.addEventListener("submit", startOutlet);
-    $("#outlet-resume").addEventListener("click",event => resumeOutlet(event.currentTarget));
     loadOutletGroups();
     outletTimer = setInterval(() => {
       if (!document.hidden && navigator.onLine && outletForm.kp.value && !storedOutletCredential()) loadAvailableOutlets(outletForm);
@@ -550,7 +588,9 @@
   }
 
   async function logout() {
+    if (field.loadingLocal()) return toast("Tunggu sampai data shift selesai dimuat.","error");
     if (session?.credential) {
+      const credential = session.credential;
       const current = field.state();
       if (field.pending() || (current && current.phase !== "CLOSED")) {
         if (!field.canAbandonClaim()) return toast("Selesaikan check-out dan sinkronisasi sebelum keluar.","error");
@@ -560,7 +600,7 @@
       } catch (error) {
         if (error.code !== "OUTLET_EXPIRED" && error.code !== "SESSION_EXPIRED") return toast(error.message,"error");
       }
-      localStorage.removeItem(outletCredentialKey);
+      removeOutletCredential(credential);
     } else {
       if (usesField() && (field.pending() || (field.state() && field.state().phase !== "CLOSED"))) {
         return toast("Selesaikan check-out dan sinkronisasi sebelum keluar.","error");
@@ -2111,7 +2151,12 @@
   function bindGlobalEvents() {
     window.addEventListener("popstate",restoreHistory);
     window.addEventListener("pageshow",event => { if (event.persisted) restoreHistory(); });
-    window.addEventListener("online", () => { updateSyncStatus(); if (usesField()) field.schedule(0); else poll(); });
+    window.addEventListener("online", () => {
+      updateSyncStatus();
+      if (usesField()) field.schedule(0);
+      else if (session) poll();
+      else restoreOutlet();
+    });
     window.addEventListener("offline", () => { updateSyncStatus(); if (usesField()) field.updateStatus(); else toast("Koneksi terputus. Periksa jaringan.", "error"); });
     document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (usesField()) field.schedule(0); else poll(); } });
     window.addEventListener("beforeinstallprompt",event=>{event.preventDefault();installPrompt=event;});
@@ -2128,5 +2173,8 @@
   setHistory();
   if (usesField()) { render(); field.start(session.profile); }
   else if (session) enterDesk();
-  else loginScreen();
+  else {
+    loginScreen();
+    restoreOutlet();
+  }
 })();
