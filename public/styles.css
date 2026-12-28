@@ -1150,3 +1150,18 @@ body.modal-open { overflow: hidden; }
   .team-gallery-modal :is(button, summary) { min-height: 44px; }
   .team-gallery-modal .team-photo-upload .btn { flex: 1 1 auto; }
 }
+
+.pos-card { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.pos-card .pos-tile { width: 100%; flex: 1; }
+.pos-card-stepper { grid-template-columns: 34px minmax(0,1fr) 34px; }
+.field-summary-metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(120px,1fr)); gap: 8px; }
+.field-summary-metrics div { background: var(--surface-well); padding: 10px; border-radius: 10px; }
+.field-summary-metrics dd { margin: 4px 0 0; font-weight: 700; }
+.field-summary-items { list-style: none; padding: 0; }
+.field-summary-items li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.pwa-install-banner { position: fixed; z-index: 20; bottom: calc(16px + env(safe-area-inset-bottom,0px)); left: 50%; transform: translateX(-50%);
+  width: min(540px,calc(100% - 28px)); padding: 12px; border-radius: 14px; border: 1px solid var(--line); background: #fff;
+  box-shadow: 0 4px 24px #0002; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pwa-install-banner div { flex: 1 1 160px; }
+.pwa-install-banner p { margin: 3px 0 0; }
+body.modal-open .pwa-install-banner { display: none; }

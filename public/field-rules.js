@@ -7,6 +7,25 @@ const CampinaFieldRules = (() => {
     CHECKIN:["selfie"], OPENING:categories, SALE:["receipt"], LUCKY:["gift"], SAMPLE:[],
     BREAK:["selfie"], RESUME:[], REFILL:["delivery","stock"], CLOSING:categories, CHECKOUT:["selfie"]
   };
+  // Slot codes are stable storage values. Zero means "Belum Beruntung".
+  const drawKeys = ["","sugarcone","creamBag","mangkok","sticker","sendok","ganci","magnet","koper"];
+  function encodeDraws(draws) {
+    return draws.map(key => String(drawKeys.indexOf(key))).join("");
+  }
+  function decodeDraws(codes) {
+    if (typeof codes !== "string" || !/^[0-8]{0,10000}$/.test(codes)) return null;
+    return Array.from(codes, code => drawKeys[Number(code)]);
+  }
+  function wibDay(at) { return new Date(at + 7 * 3600000).toISOString().slice(0,10); }
+  function dayTotals(state, at) {
+    const date = wibDay(at);
+    if (state.daily?.date === date) return state.daily;
+    if (!state.daily && wibDay(state.startedAt) === date && wibDay(state.lastAt) === date) {
+      return { date, sales:copy(state.sales), samples:Object.values(state.sampling).reduce((a,b) => a+b,0),
+        gifts:Object.values(state.gifts).reduce((a,b) => a+b,0) };
+    }
+    return { date, sales:{}, samples:0, gifts:0 };
+  }
   const copy = value => JSON.parse(JSON.stringify(value));
   const require = (condition, message) => { if (!condition) throw new Error(message); };
   function qty(value, max = 1000000) {
@@ -81,7 +100,7 @@ const CampinaFieldRules = (() => {
     const inventory = { ...state.stock.gimmick };
     if (direct > inventory.sugarcone) return { error:"Stok Sugarcone kurang. Catat refill sebelum menyelesaikan Lucky Dip." };
     const available = Object.keys(gifts).filter(key => (sugarconeInDraw || key !== "sugarcone") && inventory[key] > 0);
-    return { direct, count:Math.min(state.pending.eligible,10), available, inventory };
+    return { direct, count:state.pending.luckyOneToOne ? state.pending.eligible : Math.min(state.pending.eligible,10), available, inventory };
   }
 
   function manualLucky(state, outcomes, sugarconeInDraw) {
@@ -137,6 +156,7 @@ const CampinaFieldRules = (() => {
     return {
       shiftId:event.shiftId, startedAt:event.at, lastAt:event.at, seq:0, phase:"OPENING", config:copy(config),
       cursor:config.poolOffset, stock:null, closing:null, pending:null, lastLucky:null, sales:{},
+      daily:{date:wibDay(event.at),sales:{},samples:0,gifts:0},
       sampling:Object.fromEntries(Object.keys(samples).map(key => [key, 0])),
       gifts:Object.fromEntries(Object.keys(gifts).map(key => [key, 0])), notes:null
     };
@@ -146,6 +166,7 @@ const CampinaFieldRules = (() => {
       event.at >= previous.lastAt, "Urutan aktivitas berubah. Sinkronkan shift yang aktif.");
     const s = copy(previous);
     const p = event.payload || {};
+    s.daily = dayTotals(s,event.at);
     const phase = s.phase;
     switch (event.type) {
       case "OPENING": {
@@ -186,21 +207,30 @@ const CampinaFieldRules = (() => {
           remaining(s, "selling", sku, amount);
           const line = s.sales[sku] || { name:s.config.catalog[sku].name, price:s.config.catalog[sku].price, qty:0 };
           line.qty += amount;
+          const dayLine = s.daily.sales[sku] || { name:line.name, price:line.price, qty:0 };
+          dayLine.qty += amount;
+          s.daily.sales[sku] = dayLine;
           s.sales[sku] = line;
           if (s.config.eligible.includes(sku)) eligible += amount;
         });
         require(total <= 10000, "Jumlah transaksi melebihi 10.000 unit.");
-        s.pending = { saleOperationId:event.id, eligible };
+        s.pending = { saleOperationId:event.id, eligible, ...(p.luckyOneToOne === true ? { luckyOneToOne:true } : {}) };
         s.phase = "LUCKY";
         break;
       }
       case "LUCKY": {
         require(phase === "LUCKY", "Lucky Dip hanya tersedia setelah transaksi.");
+        if (s.pending.luckyOneToOne) {
+          require(Array.isArray(p.luckyOutcomes) && p.sugarconeInDraw === true,"Gunakan versi terbaru untuk mengisi semua slot Lucky Dip.");
+        }
         const draw = p.luckyOutcomes === undefined ? lucky(s,p.giftChoices) : manualLucky(s,p.luckyOutcomes,p.sugarconeInDraw === true);
         require(!draw.error, draw.error);
         s.stock.gimmick = draw.inventory;
         s.gifts.sugarcone += draw.direct;
-        draw.draws.filter(Boolean).forEach(key => { s.gifts[key]++; });
+        s.daily.gifts += draw.direct;
+        draw.draws.forEach(key => {
+          if (key) { s.gifts[key]++; s.daily.gifts++; }
+        });
         s.cursor += draw.draws.length;
         s.lastLucky = { draws:draw.draws, direct:draw.direct };
         s.pending = null;
@@ -214,6 +244,7 @@ const CampinaFieldRules = (() => {
         Object.entries(values).forEach(([key, amount]) => {
           remaining(s, "sampling", key, amount);
           s.sampling[key] += amount;
+          s.daily.samples += amount;
         });
         break;
       }
@@ -239,9 +270,11 @@ const CampinaFieldRules = (() => {
         const closing = {};
         categories.forEach(group => {
           closing[group] = counts(p[group], Object.keys(s.stock[group]));
-          Object.entries(closing[group]).forEach(([key, amount]) => {
-            require(amount <= s.stock[group][key], "Stok akhir " + key + " melebihi stok tersedia (" + s.stock[group][key] + ").");
-          });
+          if (group !== "selling") {
+            Object.entries(closing[group]).forEach(([key, amount]) => {
+              require(amount <= s.stock[group][key], "Stok akhir " + key + " melebihi stok tersedia (" + s.stock[group][key] + ").");
+            });
+          }
         });
         s.closing = closing;
         s.notes = notes;
@@ -261,6 +294,14 @@ const CampinaFieldRules = (() => {
     return s;
   }
   const number = value => Number(value || 0).toLocaleString("id-ID", {maximumFractionDigits:2});
+  function sellingReconciliation(state) {
+    if (!state.closing?.selling) return [];
+    return Object.entries(state.stock?.selling || {}).map(([sku, expected]) => {
+      const physical = state.closing.selling[sku];
+      return { sku, name:state.config.catalog[sku]?.name || sku, expected, physical, difference:physical - expected };
+    });
+  }
+
   function report(state) {
     require(state.phase === "CLOSED", "Check-out wajib selesai sebelum laporan dibuat.");
     const conf = state.config;
@@ -282,8 +323,12 @@ const CampinaFieldRules = (() => {
       "*Sampling per/day : " + number(cup) + " cup*", "", "*Produk Sample Keluar :*",
       ...Object.entries(samples).map(([key, label]) => label + " : " + number(state.sampling[key])),
       "", "*Hadiah Keluar :*", ...Object.entries(gifts).map(([key, label], i) => (i + 1) + ". " + label + " : " + number(state.gifts[key])),
+      "", "*Rekonsiliasi Stok Selling*",
+      ...sellingReconciliation(state).map(({sku,name,expected,physical,difference}) =>
+        "- " + name + " (" + sku + ") · Sistem " + number(expected) + " · Fisik " + number(physical) +
+        " · Selisih " + (difference > 0 ? "+" : "") + number(difference)),
       "", "*Promo Kompetitor :*", state.notes.promo, "", "*Issue :*", state.notes.issue
     ].map(clean).join("\n");
   }
-  return Object.freeze({ samples, gifts, categories, slots, validLocation, outletDistance, photoSlots, requiredSlots, initialize, apply, lucky, luckyPreview, manualLuckyPreview, report });
+  return Object.freeze({ samples, gifts, categories, slots, validLocation, outletDistance, photoSlots, decodeDraws, encodeDraws, dayTotals, requiredSlots, initialize, apply, lucky, luckyPreview, manualLuckyPreview, sellingReconciliation, report });
 })();

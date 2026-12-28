@@ -70,6 +70,9 @@
   const DESK_SESSION_KEY = "campina_pos_desk_session";
   const SESSION_KEY = DESK_ENTRY ? DESK_SESSION_KEY : OUTLET_SESSION_KEY;
 
+  const outletCredentialKey = "campina_outlet_device";
+  const OUTLET_WINDOW_KEY = "campina_outlet_window";
+  const OUTLET_WINDOW_MS = 12 * 3600000;
   let session = readSession();
   const emptyData = () => ({ stores:[], products:[], sales:[], team:[], users:[], audit:[], liveCheckIns:[], dashboard:null, activeCheckIn:null, profile:null });
   let data = emptyData();
@@ -79,6 +82,9 @@
   let fullDeskData = false;
   const tablePages = new Map();
   let installPrompt = null;
+  let outletExpiryTimer;
+  let releasingOutlet = false;
+  let restoredCartScope = "";
   let saleDraftItems = [];
   let posCategory = "";
   let posSearch = "";
@@ -117,6 +123,7 @@
     config:CFG, showModal, hideModal,
     project:account => {
       const shift = account.state;
+      rememberShift(account);
       data = { ...emptyData(), profile:session.profile, stores:account.stores, products:field.sellingProducts(),
         activeCheckIn:shift && shift.phase !== "CLOSED" ? { checkInId:shift.shiftId, storeId:shift.config.storeId,
           storeName:shift.config.storeName, address:shift.config.address, checkInAt:new Date(shift.startedAt).toISOString() } : null };
@@ -132,17 +139,82 @@
       ]);
       if (!storeRes.ok || !productRes.ok) throw new Error("Seed data not available");
       demoCatalogCache = { stores: await storeRes.json(), products: await productRes.json() };
-    } catch (error) {
-      console.warn("Using fallback demo catalog", error);
+    } catch {
       demoCatalogCache = { stores: DEMO_STORES, products: DEMO_PRODUCTS };
     }
     return demoCatalogCache;
   }
 
+  function localRecord(key) {
+    try { return JSON.parse(localStorage.getItem(key) || "null"); }
+    catch { return null; }
+  }
+
+  function setLocalRecord(key, value) {
+    try {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(value));
+    } catch {}
+  }
+
+  function outletWindow(credential = storedOutletCredential()) {
+    const saved = localRecord(OUTLET_WINDOW_KEY);
+    return credential && saved?.claimId === credential.claimId ? saved : null;
+  }
+
+  function outletWindowExpired(saved = outletWindow()) {
+    return Number.isFinite(saved?.startedAt) && Date.now() - saved.startedAt >= OUTLET_WINDOW_MS;
+  }
+
+  function expireOutletWindow() {
+    if (!session?.credential || !outletWindowExpired(outletWindow(session.credential))) return false;
+    clearSession();
+    loginScreen("Sesi 12 jam berakhir. Lanjutkan sesi outlet untuk memulihkan check-in dan antrean yang tersimpan.");
+    return true;
+  }
+
+  function rememberShift(account) {
+    const credential = session?.credential;
+    if (!credential) return;
+    const saved = outletWindow(credential);
+    if (!saved) return;
+    const shift = account.state;
+    const checkIn = shift ? { id:shift.shiftId, phase:shift.phase, outlet:shift.config.storeName } : null;
+    if (JSON.stringify(saved.checkIn) !== JSON.stringify(checkIn)) {
+      setLocalRecord(OUTLET_WINDOW_KEY,{...saved,checkIn});
+    }
+    if (!shift || shift.phase !== "ACTIVE") return;
+    const scope = shift.shiftId;
+    if (restoredCartScope === scope) {
+      if (saleDraftItems.length) saveFieldCart(shift);
+      return;
+    }
+    restoredCartScope = scope;
+    const cart = localRecord("campina_field_cart/" + scope);
+    if (cart?.seq === shift.seq && Array.isArray(cart.items)) {
+      saleDraftItems = cart.items.filter(item => typeof item?.sku === "string" && Number.isInteger(item.qty) &&
+        item.qty > 0 && item.qty <= shift.stock?.selling[item.sku]);
+      saleReceiptNumber = String(cart.number || "").slice(0,80);
+      saleReceiptTime = String(cart.time || "");
+      saleNote = String(cart.note || "").slice(0,500);
+    }
+  }
+
+  function saveFieldCart(shift = field.state()) {
+    if (!usesField() || !shift || shift.phase !== "ACTIVE") return;
+    setLocalRecord("campina_field_cart/" + shift.shiftId, {
+      seq:shift.seq, items:saleDraftItems, number:saleReceiptNumber, time:saleReceiptTime, note:saleNote
+    });
+  }
+
   function readSession() {
     try {
       const saved = JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null");
-      if (!DESK_ENTRY) return saved?.profile?.role === "SPG" ? saved : null;
+      if (!DESK_ENTRY) {
+        if (saved?.profile?.role !== "SPG" || !saved.credential || !hasOutletCredential(saved.credential) || outletWindow(saved.credential)?.paused ||
+            outletWindowExpired(outletWindow(saved.credential))) return null;
+        return saved;
+      }
       if (DESK_ROLES.includes(saved?.profile?.role)) return saved;
       // Move an existing desk login from the shared session key used by older releases.
       const previous = JSON.parse(sessionStorage.getItem(OUTLET_SESSION_KEY) || "null");
@@ -156,8 +228,13 @@
   }
   function saveSession(value) {
     session = value;
-    if (value) sessionStorage.setItem(SESSION_KEY, JSON.stringify(value));
-    else sessionStorage.removeItem(SESSION_KEY);
+    try {
+      if (value) sessionStorage.setItem(SESSION_KEY, JSON.stringify(value));
+      else sessionStorage.removeItem(SESSION_KEY);
+    } catch {}
+    clearTimeout(outletExpiryTimer);
+    const saved = value?.credential && outletWindow(value.credential);
+    if (saved) outletExpiryTimer = setTimeout(expireOutletWindow, Math.max(0, saved.startedAt + OUTLET_WINDOW_MS - Date.now()));
   }
   function allowedView(key) {
     if (!session || usesField()) return "home";
@@ -244,10 +321,9 @@
     const body = { action, ...payload };
     if (auth && requestSession?.token) body.token = requestSession.token;
     const controller = new AbortController();
-    // On a weak uplink a 300 KiB JPEG expands to about 400 KiB in JSON.
-    const timeout = action === "outletResume" ? 12000 : action === "fieldSetup" ? 35000 :
-      action === "fieldPhoto" || (["fieldCommitWithPhotos","fieldCommitLuckyDraw"].includes(action) && Object.keys(payload.photoUploads || {}).length) ? 100000 :
-      action === "teamPhotoUpload" ? 300000 : ["exportNataru","reportNataru","teamDaily"].includes(action) ? 120000 : 40000;
+    const fieldRequest = action.startsWith("field") || action.startsWith("outlet");
+    const timeout = fieldRequest ? 30000 : action === "teamPhotoUpload" ? 300000 :
+      ["exportNataru","reportNataru","teamDaily"].includes(action) ? 120000 : 40000;
     const timer = setTimeout(() => controller.abort(), timeout);
     let result;
     try {
@@ -325,7 +401,6 @@
   }
   function saveDemoState(state) { localStorage.setItem("campina_pos_demo_state", JSON.stringify(state)); }
 
-  const outletCredentialKey = "campina_outlet_device";
   let outletTimer;
   let selectedAvailability = 0;
   let outletLookup;
@@ -393,6 +468,7 @@
   async function startOutlet(event) {
     event.preventDefault();
     const form = event.currentTarget;
+    if (form.dataset.busy === "true") return;
     if (storedOutletCredential()) {
       loginScreen();
       restoreOutlet();
@@ -406,7 +482,8 @@
     button.textContent = "Memeriksa lokasi dan outlet…";
     let credential;
     try {
-      const geo = await getGeo();
+      const geo = await getGeo().catch(() => ({lat:null,lng:null,accuracy:null,locationSource:"unavailable"}));
+      if (geo.locationSource === "unavailable") toast("GPS belum tersedia. Izinkan lokasi di pengaturan browser. Check-in akan tetap meminta lokasi dan mencatat alamat outlet.");
       if (!form.isConnected) return;
       if (storedOutletCredential()) {
         loginScreen();
@@ -437,7 +514,12 @@
 
   async function enterOutlet(auth, credential) {
     stopOutletChoices();
-    saveSession({token:auth.token, profile:auth.profile, credential, loggedInAt:new Date().toISOString()});
+    let saved = outletWindow(credential);
+    if (!saved || saved.paused || outletWindowExpired(saved)) {
+      saved = { ...saved, claimId:credential.claimId, startedAt:Date.now(), paused:false };
+      setLocalRecord(OUTLET_WINDOW_KEY,saved);
+    }
+    saveSession({token:auth.token, profile:auth.profile, credential, loggedInAt:new Date(saved.startedAt).toISOString()});
     view = "home";
     setHistory("pushState");
     render();
@@ -446,7 +528,7 @@
 
   function restoreOutlet() {
     const button = $("#outlet-resume");
-    if (!session && button && !button.disabled) resumeOutlet(button);
+    if (!session && button && !button.disabled && !outletWindow()?.paused && !outletWindowExpired()) resumeOutlet(button);
   }
 
   async function resumeOutlet(button) {
@@ -458,7 +540,13 @@
     status.textContent = "Memuat kembali outlet dan draft foto.";
     const needsResume = () => button.isConnected && !session && hasOutletCredential(credential);
     try {
-      const cached = await field.cachedProfile(credential.claimId);
+      const saved = outletWindow(credential);
+      const needsOnline = saved?.paused || outletWindowExpired(saved);
+      if (needsOnline && !navigator.onLine) {
+        status.textContent = "Sambungkan internet untuk melanjutkan sesi outlet yang tersimpan.";
+        return;
+      }
+      const cached = needsOnline ? null : await field.cachedProfile(credential.claimId).catch(() => null);
       if (!needsResume()) return;
       if (cached) {
         await enterOutlet({token:"",profile:cached},credential);
@@ -490,13 +578,13 @@
 
   function outletLoginForm(message) {
     if (CFG.apiUrl && storedOutletCredential()) {
-      const status = message || (navigator.onLine ? "Sesi tersimpan di browser ini." : "Sesi tersimpan. Sambungkan internet untuk melanjutkan.");
-      return `<div class="login-form"><h2>Lanjutkan shift SPG</h2>
+      const status = message || (outletWindowExpired() ? "Sesi 12 jam berakhir. Lanjutkan sesi outlet saat online." : "") || (navigator.onLine ? "Sesi tersimpan di browser ini." : "Sesi tersimpan. Sambungkan internet untuk melanjutkan.");
+      return `<div class="login-form"><h2>Lanjutkan Sesi Outlet</h2>
         <p id="outlet-status" role="status">${esc(status)}</p>
         <button type="button" class="btn btn-primary btn-block" id="outlet-resume">Lanjutkan sesi</button></div>`;
     }
     return `<form class="login-form" id="outlet-form">
-      <h2>Mulai shift SPG</h2>
+      <h2>Mulai Sesi Outlet</h2>
       <div class="field"><label for="outlet-kp">KP</label><select id="outlet-kp" name="kp" required><option value="">Pilih KP</option></select></div>
       <div class="field"><label for="outlet-store">Outlet</label><select id="outlet-store" name="outlet" required disabled><option value="">Pilih KP terlebih dahulu</option></select></div>
       <div class="field"><label for="outlet-name">Nama lengkap SPG</label><input id="outlet-name" name="spgName" type="text" autocomplete="name" minlength="2" maxlength="100" required></div>
@@ -536,6 +624,7 @@
           <p class="login-route"><a href="${DESK_ENTRY ? "./" : "LogIn/"}">${DESK_ENTRY ? "Akses SPG" : "Akses Client, TL, dan Admin"}</a></p>
         </section>
       </main>`;
+    showInstallBanner();
     stopOutletChoices();
     $("#login-form")?.addEventListener("submit", doLogin);
     $("#outlet-resume")?.addEventListener("click",event => resumeOutlet(event.currentTarget));
@@ -579,6 +668,9 @@
   }
 
   function resetSaleDraft() {
+    if (usesField() && field.state()?.shiftId) {
+      setLocalRecord("campina_field_cart/" + field.state().shiftId,null);
+    }
     saleDraftItems = [];
     posCategory = "";
     posSearch = "";
@@ -593,6 +685,7 @@
 
   function clearSession() {
     field.clear();
+    restoredCartScope = "";
     stopPolling();
     saveSession(null);
     refreshSequence++;
@@ -615,19 +708,27 @@
   }
 
   async function logout() {
-    if (field.loadingLocal()) return toast("Tunggu sampai data shift selesai dimuat.","error");
+    if (field.loadingLocal()) return toast("Tunggu sampai data sesi outlet selesai dimuat.","error");
     if (session?.credential) {
       const credential = session.credential;
       const current = field.state();
-      if (field.pending() || (current && current.phase !== "CLOSED")) {
-        if (!field.canAbandonClaim()) return toast("Selesaikan check-out dan sinkronisasi sebelum keluar.","error");
+      if ((!field.storageReady() || field.pending() || (current && current.phase !== "CLOSED")) && !field.canAbandonClaim()) {
+        setLocalRecord(OUTLET_WINDOW_KEY,{...outletWindow(credential),claimId:credential.claimId,paused:true});
+        clearSession();
+        loginScreen("Sesi dijeda di perangkat ini. Data check-in dan antrean tersimpan untuk dilanjutkan.");
+        return;
       }
+      if (releasingOutlet) return;
+      releasingOutlet = true;
       try {
         await api("outletRelease");
       } catch (error) {
         if (error.code !== "OUTLET_EXPIRED" && error.code !== "SESSION_EXPIRED") return toast(error.message,"error");
+      } finally {
+        releasingOutlet = false;
       }
       removeOutletCredential(credential);
+      setLocalRecord(OUTLET_WINDOW_KEY,null);
     } else {
       if (usesField() && (field.pending() || (field.state() && field.state().phase !== "CLOSED"))) {
         return toast("Selesaikan check-out dan sinkronisasi sebelum keluar.","error");
@@ -823,7 +924,9 @@
     const previousPresence = $("#live-presence-scroll");
     const scrollTop = previousPresence?.scrollTop || 0;
     const scrollLeft = previousPresence?.scrollLeft || 0;
-    const content = fieldMode ? field.render(salesEntryView) : fieldLocked ? checkinGate() : viewContent();
+    const savedCheckIn = fieldMode && !field.state() ? outletWindow()?.checkIn : null;
+    const checkInHint = savedCheckIn ? `<p class="offline-banner">Check-in tersimpan · ${esc(savedCheckIn.outlet)}. Memuat detail sesi dari perangkat.</p>` : "";
+    const content = fieldMode ? checkInHint + field.render(salesEntryView) : fieldLocked ? checkinGate() : viewContent();
     const workspace = $("#view-root");
     if (workspace && renderedSession === session && (fieldMode || role !== "SPG")) {
       workspace.innerHTML = content;
@@ -851,6 +954,7 @@
     }
     updateSyncStatus();
     if (fieldMode) field.updateStatus();
+    showInstallBanner();
   }
 
   function renderExecutive() {
@@ -894,7 +998,7 @@
     const stores = data.stores || [];
     const options = stores.map(s => `<option value="${esc(s.storeId)}" ${s.storeId === checkinStoreId ? "selected" : ""}>${esc(s.storeName)} — ${esc(s.city || "")}</option>`).join("");
     const isTL = profile.role === "TL";
-    return `<div class="checkin-hero"><div class="checkin-top bento-dark"><span class="dark-chip">${glyph("pin")} Check-in outlet</span><h1>Mulai shift, ${esc((profile.name||profile.username).split(" ")[0])}</h1><p>Pilih outlet, ambil selfie, dan rekam GPS untuk membuka menu operasional.</p></div>
+    return `<div class="checkin-hero"><div class="checkin-top bento-dark"><span class="dark-chip">${glyph("pin")} Check-in outlet</span><h1>Mulai sesi outlet, ${esc((profile.name||profile.username).split(" ")[0])}</h1><p>Pilih outlet, ambil selfie, dan rekam GPS untuk membuka menu operasional.</p></div>
       <div class="card bento-card checkin-body">
         <div class="field"><label for="checkin-store">${isTL ? "PILIH OUTLET KUNJUNGAN" : "OUTLET PENUGASAN"}</label><select id="checkin-store" ${checkingIn ? "disabled" : ""}>${options || `<option value="">Tidak ada outlet yang ditugaskan</option>`}</select><small>${isTL ? "TL dapat memilih outlet di dalam cluster yang menjadi tanggung jawabnya." : "Outlet diambil dari daftar penugasan pada master data."}</small></div>
         <div class="bento bento-2 section-grid">
@@ -920,7 +1024,7 @@
     const qty = mine.reduce((n,s)=>n+Number(s.totalQty||0),0);
     const amount = mine.reduce((n,s)=>n+Number(s.totalAmount||0),0);
     const store = data.activeCheckIn?.storeName || "Outlet";
-    return `<div class="welcome-banner bento-dark"><div class="welcome-copy"><span class="dark-chip">Shift aktif</span><h1>Halo, ${esc((session.profile.name||"SPG").split(" ")[0])}</h1><p>${esc(store)}</p></div><div class="banner-stat"><b>${esc(new Date().toLocaleDateString("id-ID",{day:"2-digit",month:"short"}))}</b><span>${esc(todayLabel())}</span></div></div>
+    return `<div class="welcome-banner bento-dark"><div class="welcome-copy"><span class="dark-chip">Sesi outlet aktif</span><h1>Halo, ${esc((session.profile.name||"SPG").split(" ")[0])}</h1><p>${esc(store)}</p></div><div class="banner-stat"><b>${esc(new Date().toLocaleDateString("id-ID",{day:"2-digit",month:"short"}))}</b><span>${esc(todayLabel())}</span></div></div>
       <div class="page-head page-head-plain"><div><h2>Aktivitas penjualan</h2><p class="subhead">${esc(store)} · ${esc(data.activeCheckIn?.checkInAt ? new Date(data.activeCheckIn.checkInAt).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}) : "Sedang bertugas")}</p></div><button class="btn btn-yellow" data-view="sale">${glyph("plus")} Input penjualan</button></div>
       <div class="bento bento-4">
         ${metric("receipt",mine.length,"Transaksi hari ini")}
@@ -930,7 +1034,7 @@
       </div>
       <div class="bento bento-2 section-grid">
         <section class="card bento-card"><div class="card-head"><div class="card-title">Transaksi terakhir</div><span class="soft-badge">Aktivitas saya</span></div>${simpleSalesList(mineAll.slice(0,5))}</section>
-        <section class="card bento-card"><div class="card-head"><div class="card-title">Status shift</div><span class="status-badge status-ok">ON DUTY</span></div><div class="list"><div class="list-row"><div class="avatar">${glyph("pin")}</div><div class="list-info"><b>${esc(store)}</b><small>${esc(data.activeCheckIn?.address || data.activeCheckIn?.checkInAt || "Outlet penugasan")}</small></div></div><div class="list-row"><div class="avatar">${glyph("clock")}</div><div class="list-info"><b>Check-in terekam</b><small>${data.activeCheckIn?.checkInAt ? new Date(data.activeCheckIn.checkInAt).toLocaleString("id-ID") : "Sesi aktif"}</small></div></div><div class="list-row"><div class="avatar">${glyph("camera")}</div><div class="list-info"><b>Bukti selfie</b><small>Tersimpan pada log check-in</small></div></div></div><button class="btn btn-line btn-block" style="margin-top:18px" data-action="checkout">Selesaikan shift & check-out</button></section>
+        <section class="card bento-card"><div class="card-head"><div class="card-title">Status sesi outlet</div><span class="status-badge status-ok">ON DUTY</span></div><div class="list"><div class="list-row"><div class="avatar">${glyph("pin")}</div><div class="list-info"><b>${esc(store)}</b><small>${esc(data.activeCheckIn?.address || data.activeCheckIn?.checkInAt || "Outlet penugasan")}</small></div></div><div class="list-row"><div class="avatar">${glyph("clock")}</div><div class="list-info"><b>Check-in terekam</b><small>${data.activeCheckIn?.checkInAt ? new Date(data.activeCheckIn.checkInAt).toLocaleString("id-ID") : "Sesi aktif"}</small></div></div><div class="list-row"><div class="avatar">${glyph("camera")}</div><div class="list-info"><b>Bukti selfie</b><small>Tersimpan pada log check-in</small></div></div></div><button class="btn btn-line btn-block" style="margin-top:18px" data-action="checkout">Selesaikan sesi dan check-out</button></section>
       </div>`;
   }
   let teamPage = {date:""};
@@ -995,11 +1099,11 @@
             <div><b>Insights</b> ${esc(row.insights || "—")}</div></div>
           </details>`).join("") : emptyState("Belum ada aktivitas SPG pada tanggal ini.")}
       </section>
-      <section class="card bento-card section-grid"><div class="card-head"><h2 class="card-title">Bukti foto per shift</h2></div>
+      <section class="card bento-card section-grid"><div class="card-head"><h2 class="card-title">Bukti foto per sesi outlet</h2></div>
         ${shifts.length ? shifts.map(shift => `<div class="team-shift-row"><div class="team-shift-info"><strong>${esc(shift.name)}</strong><span>${esc(shift.outlet)}</span>
-          <small>${shift.closed ? "Check-out selesai" : "Shift aktif"}${shift.phonePolicy === "RESTRICTED" ? " · Foto tertentu opsional" : ""}</small></div>
+          <small>${shift.closed ? "Check-out selesai" : "Sesi outlet aktif"}${shift.phonePolicy === "RESTRICTED" ? " · Foto tertentu opsional" : ""}</small></div>
           <div class="team-shift-actions"><button type="button" class="btn btn-light btn-sm" data-action="team-photos" data-shift="${esc(shift.id)}">Lihat foto</button>
-          <button type="button" class="btn btn-primary btn-sm" data-action="team-photos" data-shift="${esc(shift.id)}" data-focus-upload>Input foto TL</button></div></div>`).join("") : emptyState("Belum ada shift yang bisa ditampilkan.")}
+          <button type="button" class="btn btn-primary btn-sm" data-action="team-photos" data-shift="${esc(shift.id)}" data-focus-upload>Input foto TL</button></div></div>`).join("") : emptyState("Belum ada sesi outlet yang bisa ditampilkan.")}
       </section>
       <section class="card bento-card section-grid"><div class="card-head"><h2 class="card-title">Laporan WhatsApp</h2>
         <span class="status-badge ${summary.sentAt ? "status-ok" : "status-pending"}">${summary.sentAt ? "Ditandai terkirim" : "Belum ditandai terkirim"}</span></div>
@@ -1172,7 +1276,7 @@
       event.preventDefault();
       if (!draft || save.disabled) return;
       galleryOpen.disabled = save.disabled = category.disabled = open.disabled = true;
-      status.textContent = "Menyimpan foto ke shift SPG…";
+      status.textContent = "Menyimpan foto ke sesi outlet SPG…";
       const { blob, ...stamp } = draft;
       try {
         const photo = await new Promise((resolve,reject) => {
@@ -1452,7 +1556,7 @@
       const image = posPhoto(p.sourceUrl);
       const canOrder = posCanAdd(p);
       const unavailable = Number(p.price) > 0 ? "Stok habis" : "Harga belum diatur";
-      return `<button type="button" class="pos-tile ${quantity ? "is-ordered" : ""}" data-pos-product="${esc(p.sku)}"
+      return `<div class="pos-card"><button type="button" class="pos-tile ${quantity ? "is-ordered" : ""}" data-pos-product="${esc(p.sku)}"
           aria-label="${esc(canOrder ? "Tambah " + p.name : p.name + ", " + unavailable)}" ${locked || !canOrder ? "disabled" : ""}>
           <span class="pos-art">
             <span class="pos-photo-fallback" ${image ? "hidden" : ""} aria-hidden="true">${glyph("package")}</span>
@@ -1464,7 +1568,12 @@
             <span class="pos-tile-name">${esc(p.name)}</span>
             <span class="pos-tile-bottom"><span>${canOrder && Number(p.price) > 0 ? money(p.price) : unavailable}</span><span class="pos-add-icon">${glyph("plus")}</span></span>
           </span>
-        </button>`;
+        </button>
+        <div class="pos-stepper pos-card-stepper" role="group" aria-label="Jumlah ${esc(p.name)}">
+          <button type="button" data-pos-step="-1" data-pos-sku="${esc(p.sku)}" aria-label="Kurangi ${esc(p.name)}" ${locked || !quantity ? "disabled" : ""}>${glyph("minus")}</button>
+          <input type="text" inputmode="numeric" data-pos-qty="${esc(p.sku)}" aria-label="Jumlah ${esc(p.name)}" value="${quantity}" ${locked || !canOrder ? "disabled" : ""}>
+          <button type="button" data-pos-step="1" data-pos-sku="${esc(p.sku)}" aria-label="Tambah ${esc(p.name)}" ${locked || !canOrder ? "disabled" : ""}>${glyph("plus")}</button>
+        </div></div>`;
     }).join("");
   }
 
@@ -1478,7 +1587,7 @@
         <div class="pos-line-info"><strong>${esc(label)}</strong><small>${esc(item.sku)} · ${money(product?.price)}</small></div>
         <div class="pos-stepper" role="group" aria-label="${esc("Jumlah " + label)}">
           <button type="button" data-pos-step="-1" data-pos-sku="${esc(item.sku)}" aria-label="${esc("Kurangi " + label)}" ${locked ? "disabled" : ""}>${glyph("minus")}</button>
-          <input class="qty-input" type="number" min="1" max="9999" inputmode="numeric" value="${item.qty}" data-pos-qty="${esc(item.sku)}" aria-label="${esc("Jumlah " + label)}" ${locked ? "disabled" : ""}>
+          <input class="qty-input" type="text" inputmode="numeric" value="${item.qty}" data-pos-qty="${esc(item.sku)}" aria-label="${esc("Jumlah " + label)}" ${locked ? "disabled" : ""}>
           <button type="button" data-pos-step="1" data-pos-sku="${esc(item.sku)}" aria-label="${esc("Tambah satu " + label)}" ${locked ? "disabled" : ""}>${glyph("plus")}</button>
         </div>
       </div>`;
@@ -1491,7 +1600,7 @@
     const previous = item?.qty || 0;
     if (qty === previous) return false;
     if (!Number.isInteger(qty) || qty < 0 || qty > 9999) {
-      toast("Jumlah per produk harus antara 1 dan 9.999.", "error");
+      toast("Jumlah per produk harus berupa bilangan bulat 0–9.999.", "error");
       return false;
     }
     const product = data.products.find(entry => entry.sku === sku);
@@ -1513,10 +1622,12 @@
       const restoreFocus = $("#product-lines").contains(document.activeElement);
       $("#product-lines").innerHTML = posCartLines(false);
       if (restoreFocus) ($("#product-lines [data-pos-step]") || $("#pos-cart-title")).focus({ preventScroll:true });
-    } else {
-      const field = $$("[data-pos-qty]").find(input => input.dataset.posQty === sku);
-      if (field) field.value = qty;
     }
+    $$("[data-pos-qty]").filter(input => input.dataset.posQty === sku).forEach(input => {
+      if (input !== document.activeElement || Number(input.value) !== qty) input.value = qty;
+    });
+    const minus = $$('[data-pos-step="-1"]', $("#pos-product-grid")).find(button => button.dataset.posSku === sku);
+    if (minus) minus.disabled = !qty;
 
     const tile = $$("[data-pos-product]").find(button => button.dataset.posProduct === sku);
     if (tile) {
@@ -1533,6 +1644,7 @@
     }
     $("#pos-feedback").textContent = (product?.name || sku) + (qty ? ", " + number(qty) + " unit di keranjang." : " dihapus dari keranjang.");
     updateDraftTotals();
+    saveFieldCart();
     return true;
   }
 
@@ -1554,9 +1666,15 @@
     form.addEventListener("change", event => {
       const input = event.target;
       if (!input.matches("[data-pos-qty]")) return;
-      const previous = saleDraftItems.find(item => item.sku === input.dataset.posQty)?.qty || 1;
-      const qty = Number(input.value);
-      if (qty < 1 || !changePosQuantity(input.dataset.posQty, qty)) input.value = previous;
+      const previous = saleDraftItems.find(item => item.sku === input.dataset.posQty)?.qty || 0;
+      const value = input.value.trim();
+      if (!/^\d{0,4}$/.test(value)) {
+        input.value = previous;
+        toast("Masukkan bilangan bulat 0–9.999.","error");
+        return;
+      }
+      const qty = Number(value);
+      input.value = changePosQuantity(input.dataset.posQty, qty) ? qty : previous;
     });
     form.addEventListener("click", event => {
       const button = event.target.closest("button");
@@ -1583,9 +1701,9 @@
       event.target.hidden = true;
       $(".pos-photo-fallback", event.target.parentElement).hidden = false;
     }, true);
-    $("#sale-receipt-time").addEventListener("input", event => { saleReceiptTime = event.target.value; });
-    $("#sale-receipt-number").addEventListener("input", event => { saleReceiptNumber = event.target.value; });
-    $("#sale-note").addEventListener("input", event => { saleNote = event.target.value; });
+    $("#sale-receipt-time").addEventListener("input", event => { saleReceiptTime = event.target.value; saveFieldCart(); });
+    $("#sale-receipt-number").addEventListener("input", event => { saleReceiptNumber = event.target.value; saveFieldCart(); });
+    $("#sale-note").addEventListener("input", event => { saleNote = event.target.value; saveFieldCart(); });
     form.addEventListener("submit", submitSale);
     $("#pos-result").textContent = number($("#pos-product-grid").querySelectorAll("[data-pos-product]").length) + " produk";
   }
@@ -1692,7 +1810,24 @@
 
   async function getGeo() {
     if (!navigator.geolocation) throw new Error("Browser ini tidak mendukung GPS.");
-    return new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(pos=>resolve({lat:pos.coords.latitude,lng:pos.coords.longitude,accuracy:pos.coords.accuracy}),err=>reject(new Error(err.message || "Izin lokasi ditolak.")),{enableHighAccuracy:true,timeout:20000,maximumAge:0}));
+    const timeout = "GPS belum terbaca. Aktifkan Lokasi lalu coba lagi.";
+    return new Promise((resolve,reject) => {
+      const timer = setTimeout(() => reject(new Error(timeout)),21000);
+      const fail = error => {
+        clearTimeout(timer);
+        reject(error);
+      };
+      try {
+        navigator.geolocation.getCurrentPosition(({coords}) => {
+          clearTimeout(timer);
+          const location = { lat:coords.latitude,lng:coords.longitude,accuracy:coords.accuracy };
+          if (CampinaFieldRules.validLocation(location)) resolve(location);
+          else reject(new Error("Koordinat GPS belum valid. Coba ambil lokasi kembali."));
+        }, error => fail(new Error(error.code === 1
+          ? "Izin lokasi ditolak. Buka pengaturan Safari atau Chrome, izinkan Lokasi untuk situs ini, lalu coba lagi."
+          : timeout)), { enableHighAccuracy:true,timeout:20000,maximumAge:0 });
+      } catch (error) { fail(error); }
+    });
   }
   async function compressImage(file, maxSize) {
     if (!file || (file.type && !file.type.startsWith("image/"))) throw new Error("Pilih file foto yang valid.");
@@ -1770,7 +1905,7 @@
       return toast("Selesaikan pengiriman transaksi sebelum check-out.", "error");
     }
     const hasDraft = receiptDataUrl || saleNote || saleReceiptTime || saleReceiptNumber || saleDraftItems.some(item => item.sku);
-    const question = hasDraft ? "Akhiri shift? Draft transaksi yang belum dikirim akan dihapus." : "Akhiri shift dan lakukan check-out?";
+    const question = hasDraft ? "Akhiri sesi outlet? Draft transaksi yang belum dikirim akan dihapus." : "Akhiri sesi outlet dan lakukan check-out?";
     if (!confirm(question)) return;
     const requestSession = session;
     checkingOut = true;
@@ -2208,30 +2343,80 @@
     if(action==="export-nataru") return exportNataru(button);
   }
 
+  function showInstallBanner() {
+    const key = "campina_pwa_dismissed";
+    const standalone = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    if (standalone || localRecord(key) || (!installPrompt && !ios)) {
+      $("#pwa-install-banner")?.remove();
+      return;
+    }
+    if ($("#pwa-install-banner")) return;
+    $("#app").insertAdjacentHTML("beforeend",`<aside id="pwa-install-banner" class="pwa-install-banner" aria-label="Instal Campina POS">
+      <div><strong>Instal Campina POS</strong>
+        <p>${ios ? 'Di Safari, ketuk <b>Share</b> (ikon kotak dengan panah ke atas), lalu pilih <b>Add to Home Screen</b>.' : 'Buka aplikasi dari layar utama HP.'}</p></div>
+      ${installPrompt ? '<button type="button" class="btn btn-primary btn-sm" id="install-app">Install Aplikasi</button>' : ""}
+      <button type="button" class="btn btn-light btn-sm" id="dismiss-install">Tutup</button></aside>`);
+    $("#dismiss-install").addEventListener("click",() => {
+      setLocalRecord(key,true);
+      $("#pwa-install-banner")?.remove();
+    });
+    $("#install-app")?.addEventListener("click",async event => {
+      const prompt = installPrompt;
+      if (!prompt) return;
+      event.currentTarget.disabled = true;
+      try { await prompt.prompt(); await prompt.userChoice; }
+      catch { toast("Buka menu browser untuk menginstal aplikasi.","error"); }
+      finally { installPrompt = null; showInstallBanner(); }
+    });
+  }
+
   function bindGlobalEvents() {
     window.addEventListener("popstate",restoreHistory);
-    window.addEventListener("pageshow",event => { if (event.persisted) restoreHistory(); });
+    window.addEventListener("pageshow", () => {
+      if (expireOutletWindow()) return;
+      if (usesField()) field.resume();
+      showInstallBanner();
+    });
     window.addEventListener("online", () => {
       updateSyncStatus();
-      if (usesField()) field.schedule(0);
+      if (usesField() && !expireOutletWindow()) field.resume();
       else if (session) poll();
       else restoreOutlet();
     });
     window.addEventListener("offline", () => { updateSyncStatus(); if (usesField()) field.updateStatus(); else toast("Koneksi terputus. Periksa jaringan.", "error"); });
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (usesField()) field.schedule(0); else poll(); } });
-    window.addEventListener("beforeinstallprompt",event=>{event.preventDefault();installPrompt=event;});
-    document.addEventListener("click",async event=>{
-      if(event.target.closest("#install-app")){if(!installPrompt)return toast("Gunakan menu browser → Install app / Add to Home Screen.");installPrompt.prompt();await installPrompt.userChoice;installPrompt=null;}
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden || expireOutletWindow()) return;
+      if (usesField()) field.resume();
+      else poll();
+      showInstallBanner();
+    });
+    window.addEventListener("beforeinstallprompt",event => {
+      event.preventDefault();
+      installPrompt = event;
+      showInstallBanner();
+    });
+    window.addEventListener("appinstalled", () => {
+      installPrompt = null;
+      setLocalRecord("campina_pwa_dismissed",true);
+      showInstallBanner();
     });
   }
   function registerPwa() {
-    if("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(err=>console.warn("Service worker registration failed",err));
+    if("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
   }
 
   bindGlobalEvents(); registerPwa();
   view = allowedView(window.location.hash.slice(1));
   setHistory();
-  if (usesField()) { render(); field.start(session.profile); }
+  if (usesField()) {
+    const saved = outletWindow(session.credential);
+    if (!saved) setLocalRecord(OUTLET_WINDOW_KEY,{claimId:session.credential.claimId,startedAt:Date.now()});
+    saveSession(session);
+    render();
+    field.start(session.profile);
+  }
   else if (session) enterDesk();
   else {
     loginScreen();
