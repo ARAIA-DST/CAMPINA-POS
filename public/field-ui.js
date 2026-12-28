@@ -352,7 +352,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
           currentError = error.message;
         } else if (error.code === "SESSION_EXPIRED") currentError = "Sinkronisasi tertunda. Silakan login kembali saat online.";
         else {
-          if (event?.type === "CHECKOUT" && ["FIELD_PHOTO_LOCATION","FIELD_PHOTO_RADIUS"].includes(error.code)) {
+          if (event?.type === "CHECKOUT" && error.code === "FIELD_PHOTO_LOCATION") {
             recoverCheckout = event.id;
           }
           currentError = (event ? (titles[event.type] || event.type) + " tertahan. " : "Sinkronisasi tertahan. ") + error.message;
@@ -422,7 +422,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
         pos => {
           const geo = { lat:pos.coords.latitude, lng:pos.coords.longitude, accuracy:pos.coords.accuracy };
           if (rules.validLocation(geo)) resolve(geo);
-          else reject(new Error("GPS belum memberikan koordinat dan akurasi yang valid. Coba lagi di outlet."));
+          else reject(new Error("GPS belum memberikan koordinat dan akurasi yang valid. Coba ambil lokasi kembali."));
         },
         () => reject(new Error("GPS belum terbaca. Aktifkan izin lokasi lalu coba lagi.")),
         { enableHighAccuracy:true, timeout:15000, maximumAge:10000 }
@@ -444,15 +444,6 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     if (navigator.canShare?.({ files:[file] })) {
       try { await navigator.share({ files:[file] }); } catch (error) { if (error.name !== "AbortError") notify(error.message,"error"); }
     } else download(photo);
-  }
-
-  function requireOutletLocation(type, outlet, geo) {
-    const distance = outlet && rules.outletDistance(outlet,geo);
-    if (!Number.isFinite(distance)) throw new Error("Koordinat outlet belum valid. Hubungi Team Leader.");
-    const radius = Number(outlet.checkinRadius) || 1000;
-    if (distance > radius) {
-      throw new Error((type === "CHECKIN" ? "Check-in" : "Check-out") + " di luar radius outlet (" + radius + " m). Ambil selfie di outlet.");
-    }
   }
 
   function replaceCheckout(record, previousId, photo) {
@@ -521,7 +512,6 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
           const recent = availableFix && performance.now() - availableFix.captured <= 12000;
           const freshGps = recent ? availableFix.geo : optionalLocation ? null : await automaticGps();
           const detail = type === "CHECKIN" ? store()?.program?.config : state()?.config;
-          if (type === "CHECKIN" || type === "CHECKOUT") requireOutletLocation(type,detail,freshGps);
           const resolvedAddress = freshGps && !optionalLocation ? await Promise.race([
             freshGps === fix?.geo ? initialAddress : addressText(freshGps),
             new Promise(resolve => setTimeout(() => resolve(outletAddress()),350))
@@ -624,10 +614,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
         const info = store();
         if (!info?.program) throw new Error("Konfigurasi target, Team Leader, dan SKU outlet belum lengkap.");
         const outlet = info.program.config;
-        requireOutletLocation(type,outlet,photos.selfie);
         payload = { program:info.program,poolOffset:info.poolOffset ?? outlet.poolOffset };
-      } else if (type === "CHECKOUT") {
-        requireOutletLocation(type,initial.config,photos.selfie);
       }
       const event = {
         id, type, shiftId:type === "CHECKIN" ? id : initial.shiftId,
@@ -734,7 +721,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     const selected = store()?.program?.config;
     const outlet = profile?.outletClaim ? `<p><strong>${e(selected?.storeName || store()?.storeName || "")}</strong> · ${e(selected?.kp || "")}</p><p>${e(profile.name)}</p>`
       : `<label class="field">Outlet penugasan<select id="field-store">${options || '<option value="">Belum ada penugasan</option>'}</select></label>`;
-    const body = outlet + `<p class="subhead">Ambil selfie dari lokasi outlet. GPS direkam otomatis.</p>
+    const body = outlet + `<p class="subhead">Ambil selfie check-in. GPS direkam otomatis.</p>
       ${selected ? form("CHECKIN",photoField("CHECKIN","selfie","Selfie check-in"),"Simpan check-in") : "<p>Konfigurasi target, TL, dan SKU outlet belum lengkap.</p>"}`;
     return section("Check-in",body);
   }
@@ -814,7 +801,7 @@ function createCampinaField({ api, redraw, project, resetSale, notify, escape, f
     else if (phase === "OPENING") body = stockView("OPENING");
     else if (phase === "LUCKY") body = luckyView();
     else if (phase === "BREAK") body = section("Istirahat",form("RESUME","<p>Shift dijeda. Lanjutkan untuk membuka POS dan Sampling.</p>","Lanjutkan shift"));
-    else if (phase === "CHECKOUT") body = section("Check-out",form("CHECKOUT","<p>Ambil selfie check-out di outlet. Setelah tersinkron, report WhatsApp dapat dikirim dari mana saja.</p>" + photoField("CHECKOUT","selfie","Selfie check-out"),"Simpan check-out"));
+    else if (phase === "CHECKOUT") body = section("Check-out",form("CHECKOUT","<p>Ambil selfie check-out. Setelah tersinkron, report WhatsApp dapat dikirim dari mana saja.</p>" + photoField("CHECKOUT","selfie","Selfie check-out"),"Simpan check-out"));
     else {
       const controls = [["POS","Input Sales","receipt"],["SAMPLE","Free Sampling","package"],["REFILL","Refill","plus"],
         ["BREAK","Istirahat","clock"],["CLOSING","Closing","check"],["ARCHIVE","Arsip foto","camera"]];
