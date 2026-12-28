@@ -246,7 +246,7 @@
     const controller = new AbortController();
     // On a weak uplink a 300 KiB JPEG expands to about 400 KiB in JSON.
     const timeout = action === "outletResume" ? 12000 : action === "fieldSetup" ? 35000 :
-      action === "fieldPhoto" || action === "fieldCommitWithPhotos" ? 100000 :
+      action === "fieldPhoto" || (action === "fieldCommitWithPhotos" && Object.keys(payload.photoUploads || {}).length) ? 100000 :
       action === "teamPhotoUpload" ? 300000 : ["exportNataru","reportNataru","teamDaily"].includes(action) ? 120000 : 40000;
     const timer = setTimeout(() => controller.abort(), timeout);
     let result;
@@ -277,6 +277,8 @@
     if (!result.ok) {
       const error = new Error(result.message || "Permintaan tidak berhasil.");
       error.code = result.code || "REQUEST_FAILED";
+      error.photoSlot = result.photoSlot;
+      error.photoOptional = result.photoOptional === true;
       if (auth && retrySession && requestSession?.credential &&
           (error.code === "SESSION_EXPIRED" || error.code === "OUTLET_EXPIRED")) {
         if (requestSession.token === body.token) await renewOutletSession(requestSession);
