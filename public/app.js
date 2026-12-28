@@ -113,7 +113,7 @@
   function usesField() { return session?.profile.role === "SPG" && !isDemo(); }
 
   const field = createCampinaField({
-    api, redraw:render, resetSale:resetSaleDraft, notify:toast, escape:esc, format:number, icon:glyph,
+    api, sessionReady:() => Boolean(session?.token), redraw:render, resetSale:resetSaleDraft, notify:toast, escape:esc, format:number, icon:glyph,
     config:CFG, showModal, hideModal,
     project:account => {
       const shift = account.state;
@@ -240,11 +240,14 @@
   async function api(action, payload = {}, auth = true, retrySession = true) {
     if (!CFG.apiUrl) throw new Error("URL Google Apps Script belum diatur di config.js.");
     const requestSession = session;
+    if (auth && requestSession?.credential && !requestSession.token) await renewOutletSession(requestSession);
     const body = { action, ...payload };
     if (auth && requestSession?.token) body.token = requestSession.token;
     const controller = new AbortController();
     // On a weak uplink a 300 KiB JPEG expands to about 400 KiB in JSON.
-    const timeout = ["fieldPhoto","fieldCommitWithPhotos","teamPhotoUpload"].includes(action) ? 300000 : ["fieldSetup", "exportNataru", "reportNataru","teamDaily"].includes(action) ? 120000 : 40000;
+    const timeout = action === "outletResume" ? 12000 : action === "fieldSetup" ? 35000 :
+      action === "fieldPhoto" || action === "fieldCommitWithPhotos" ? 100000 :
+      action === "teamPhotoUpload" ? 300000 : ["exportNataru","reportNataru","teamDaily"].includes(action) ? 120000 : 40000;
     const timer = setTimeout(() => controller.abort(), timeout);
     let result;
     try {
@@ -258,6 +261,7 @@
       });
       if (!response.ok) throw new Error("HTTP " + response.status);
       result = await response.json();
+      if (typeof result?.ok !== "boolean") throw new Error("Respons server tidak valid.");
     } catch {
       const error = new Error("Server belum dapat dihubungi. Periksa koneksi lalu coba kembali.");
       error.code = "NETWORK";
@@ -275,18 +279,7 @@
       error.code = result.code || "REQUEST_FAILED";
       if (auth && retrySession && requestSession?.credential &&
           (error.code === "SESSION_EXPIRED" || error.code === "OUTLET_EXPIRED")) {
-        if (requestSession.token === body.token) {
-          let renewal = outletRenewals.get(requestSession);
-          if (!renewal) {
-            renewal = api("outletResume",requestSession.credential,false).then(renewed => {
-              if (session !== requestSession || !hasOutletCredential(requestSession.credential)) throw Object.assign(new Error("Sesi telah berganti."),{code:"SESSION_CHANGED"});
-              requestSession.token = renewed.token;
-              saveSession(requestSession);
-            }).finally(() => outletRenewals.delete(requestSession));
-            outletRenewals.set(requestSession,renewal);
-          }
-          await renewal;
-        }
+        if (requestSession.token === body.token) await renewOutletSession(requestSession);
         return api(action,payload,true,false);
       }
       if (auth && !usesField() && action !== "logout" && (error.code === "SESSION_EXPIRED" || (!result.code && /^Sesi .+login kembali/i.test(error.message)))) {
@@ -295,6 +288,25 @@
       throw error;
     }
     return result.data;
+  }
+
+  function renewOutletSession(requestSession) {
+    let renewal = outletRenewals.get(requestSession);
+    if (!renewal) {
+      renewal = api("outletResume",requestSession.credential,false).then(({token,profile}) => {
+        if (session !== requestSession || !hasOutletCredential(requestSession.credential)) {
+          throw Object.assign(new Error("Sesi telah berganti."),{code:"SESSION_CHANGED"});
+        }
+        if (!token || profile?.userId !== requestSession.credential.claimId || profile.role !== "SPG") {
+          throw Object.assign(new Error("Server belum mengonfirmasi sesi outlet."),{code:"NETWORK"});
+        }
+        requestSession.token = token;
+        requestSession.profile = profile;
+        saveSession(requestSession);
+      }).finally(() => outletRenewals.delete(requestSession));
+      outletRenewals.set(requestSession,renewal);
+    }
+    return renewal;
   }
 
   function demoState() {
@@ -432,7 +444,7 @@
 
   function restoreOutlet() {
     const button = $("#outlet-resume");
-    if (!session && navigator.onLine && button && !button.disabled) resumeOutlet(button);
+    if (!session && button && !button.disabled) resumeOutlet(button);
   }
 
   async function resumeOutlet(button) {
@@ -442,9 +454,20 @@
     button.disabled = true;
     button.textContent = "Memulihkan sesi…";
     status.textContent = "Memuat kembali outlet dan draft foto.";
+    const needsResume = () => button.isConnected && !session && hasOutletCredential(credential);
     try {
+      const cached = await field.cachedProfile(credential.claimId);
+      if (!needsResume()) return;
+      if (cached) {
+        await enterOutlet({token:"",profile:cached},credential);
+        return;
+      }
+      if (!navigator.onLine) {
+        status.textContent = "Sesi tersimpan. Sambungkan internet untuk melanjutkan.";
+        return;
+      }
       const auth = await api("outletResume",credential,false);
-      if (button.isConnected && !session && hasOutletCredential(credential)) await enterOutlet(auth,credential);
+      if (needsResume()) await enterOutlet(auth,credential);
     } catch (error) {
       if (!button.isConnected || !hasOutletCredential(credential)) return;
       if (error.code === "SESSION_EXPIRED") {
@@ -452,7 +475,9 @@
         loginScreen(error.message);
         return;
       }
-      status.textContent = error.message;
+      status.textContent = error.code === "NETWORK"
+        ? "Server belum merespons. Sesi tetap tersimpan. Coba lanjutkan kembali."
+        : error.message;
     } finally {
       if (button.isConnected) {
         button.disabled = false;
