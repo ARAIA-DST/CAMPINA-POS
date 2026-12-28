@@ -1,7 +1,7 @@
 /* Network-first app shell. Operational API responses and photos bypass this cache. */
 const CACHE_PREFIX = "campina-pos-shell-";
 const SCOPE = self.registration.scope;
-const CACHE_NAME = `${CACHE_PREFIX}v23:${SCOPE}`;
+const CACHE_NAME = `${CACHE_PREFIX}v24:${SCOPE}`;
 const SHELL = new Set([
   "./", "./index.html", "./LogIn/", "./LogIn/index.html", "./404.html", "./styles.css", "./app.js", "./config.js",
   "./manifest.webmanifest", "./LogIn/manifest.webmanifest", "./product-media.js", "./field-rules.js", "./field-ui.js", "./assets/fonts/plus-jakarta-sans-latin.woff2",

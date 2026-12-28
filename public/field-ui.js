@@ -2,9 +2,13 @@ async function createCampinaEvidencePhoto(frame, label, metadata, outletName, pe
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
   const date = new Intl.DateTimeFormat("id-ID", { dateStyle:"medium", timeStyle:"medium",timeZone:"Asia/Jakarta" }).format(new Date(metadata.at));
-  const base = [date + " WIB · " + label, outletName + " · " + personName,
+  const fromGallery = metadata.source === "gallery";
+  const title = fromGallery ? label + " · Galeri" : label;
+  const stamp = (fromGallery ? "Unggah " : "") + date + " WIB";
+  const gpsLabel = fromGallery ? "GPS unggah " : "GPS ";
+  const base = [stamp + " · " + title, outletName + " · " + personName,
     CampinaFieldRules.validLocation(metadata)
-      ? "GPS " + metadata.lat.toFixed(6) + ", " + metadata.lng.toFixed(6) : "GPS tidak terekam"];
+      ? gpsLabel + metadata.lat.toFixed(6) + ", " + metadata.lng.toFixed(6) : "GPS tidak terekam"];
   const documentPhoto = /struk|nota|surat jalan/i.test(label);
   const maxBytes = (documentPhoto ? 300 : 180) * 1024;
   const widths = documentPhoto ? [1280,1080,900,760,640] : [1120,960,800,640];
@@ -62,6 +66,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
   let running = false;
   let retryRequested = false;
   let staging = false;
+  let galleryUpload = null;
   let retryTimer;
   let forceRefresh = false;
   let luckyChoices = [];
@@ -153,6 +158,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     profile = account = clock = null;
     localLoading = false;
     running = staging = retryRequested = false;
+    galleryUpload = null;
     mode = "POS";
     chosenStore = currentError = "";
     claimExpired = false;
@@ -451,15 +457,104 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     return (type === "CHECKIN" ? "store/" + chosenStore : state()?.shiftId || "") + "/" + type + "/" + slot;
   }
 
+  function supportsGallery(type, slot) {
+    return (type === "SALE" && (slot === "receipt" || slot === "activity")) ||
+      (type === "LUCKY" && slot === "gift") || (type === "SAMPLE" && slot === "activity");
+  }
+
   function photoField(type, slot, label) {
     const ref = account?.drafts[draftKey(type, slot)];
     const preview = ref && previews.get(ref.id);
     const required = rules.requiredSlots(type,state()).includes(slot);
     return `<div class="photo-box field-photo">
       ${preview ? `<img src="${preview}" alt="${e(label)}">` : ""}
-      <b>${e(label)}</b><small>${ref ? "Foto tersimpan di perangkat" : required ? "Foto wajib" : "Foto opsional"}</small>
+      <b>${e(label)}</b><small>${ref ? (ref.source === "gallery" ? "Foto galeri tersimpan di perangkat" : "Foto tersimpan di perangkat") : required ? "Foto wajib" : "Foto opsional"}</small>
       <button type="button" class="btn btn-light btn-sm" data-field-camera="${type}" data-field-slot="${e(slot)}">${ref ? "Ambil ulang" : "Buka kamera"}</button>
+      ${supportsGallery(type,slot) ? `<button type="button" class="btn btn-light btn-sm" data-field-pick-gallery
+        aria-label="Unggah dari galeri · ${e(label)}">Unggah dari galeri</button>
+        <span hidden><input type="file" accept="image/*" data-field-gallery="${type}" data-field-slot="${e(slot)}"></span>` : ""}
     </div>`;
+  }
+
+  function showPhotoDraft(type, slot, key, photo, updated) {
+    const oldId = account?.drafts[key]?.id;
+    if (previews.has(oldId)) { URL.revokeObjectURL(previews.get(oldId)); previews.delete(oldId); }
+    account = updated;
+    previews.set(photo.id, URL.createObjectURL(photo.blob));
+    const openCamera = document.querySelector(`[data-field-camera="${type}"][data-field-slot="${slot}"]`);
+    const box = openCamera?.closest(".field-photo");
+    if (box) box.outerHTML = photoField(type,slot,box.querySelector("b").textContent);
+  }
+
+  async function decodeGalleryPhoto(file) {
+    if (file.type && (!file.type.startsWith("image/") || file.type === "image/svg+xml")) {
+      throw new Error("Pilih file foto dari galeri.");
+    }
+    if (file.size > 20 * 1024 * 1024) throw new Error("Pilih foto galeri dengan ukuran maksimal 20 MB.");
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      try { await img.decode(); }
+      catch { throw new Error("Foto tidak terbaca. Coba pilih foto lain atau gunakan JPG, PNG, atau WebP."); }
+      if (!img.naturalWidth || !img.naturalHeight || img.naturalWidth * img.naturalHeight > 64_000_000) {
+        throw new Error("Resolusi foto tidak didukung. Coba pilih foto yang lebih kecil.");
+      }
+      return img;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  async function selectGalleryPhoto(input) {
+    const file = input.files?.[0];
+    input.value = "";
+    const { fieldGallery:type, fieldSlot:slot } = input.dataset;
+    const shift = state();
+    if (!file || !shift || !supportsGallery(type,slot) || !rules.photoSlots(type,shift).includes(slot)) return;
+    if (!sessionReady()) return notify("Tunggu sesi terhubung sebelum memilih foto.","error");
+    if (galleryUpload || staging) return notify("Tunggu foto atau aktivitas yang sedang diproses.","error");
+    const key = draftKey(type,slot);
+    const priorId = account.drafts[key]?.id;
+    const owner = profile.userId;
+    const mark = generation;
+    const upload = galleryUpload = {};
+    const box = input.closest(".field-photo");
+    const label = box.querySelector("b").textContent;
+    const button = box.querySelector("[data-field-pick-gallery]");
+    button.disabled = true;
+    button.textContent = "Memproses foto…";
+    try {
+      const frame = await decodeGalleryPhoto(file);
+      if (mark !== generation) return;
+      if (!clock || currentStamp() > clock.grant.issuedAt + 72 * 3600000) {
+        if (!navigator.onLine) throw new Error("Sambungkan perangkat untuk sinkronisasi waktu sebelum mengunggah foto.");
+        await refresh();
+      }
+      if (mark !== generation) return;
+      const geo = await automaticGps();
+      if (mark !== generation) return;
+      const metadata = { ...geo, at:currentStamp(), clock:clock.grant, address:outletAddress(), source:"gallery" };
+      const blob = await createCampinaEvidencePhoto(frame,label,metadata,shift.config.storeName,profile.name);
+      if (mark !== generation) return;
+      const photo = { id:crypto.randomUUID(), owner, type, label, metadata, blob };
+      const updated = await write(owner, record => {
+        if (record.state?.shiftId !== shift.shiftId || record.state?.seq !== shift.seq ||
+            record.drafts[key]?.id !== priorId) throw new Error("Aktivitas atau foto sudah berubah. Pilih foto kembali.");
+        return { ...record, drafts:{ ...record.drafts,[key]:{ id:photo.id,...metadata } } };
+      },photo);
+      if (mark !== generation) return;
+      showPhotoDraft(type,slot,key,photo,updated);
+      notify("Foto galeri tersimpan di perangkat.","success");
+    } catch (error) {
+      if (mark === generation) notify(error.message,"error");
+    } finally {
+      if (galleryUpload === upload) galleryUpload = null;
+      if (button.isConnected) {
+        button.textContent = "Unggah dari galeri";
+        button.disabled = false;
+      }
+    }
   }
 
   function modalCameraOpen() {
@@ -542,6 +637,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
   }
 
   async function camera(type, slot, retryId = "") {
+    if (galleryUpload) return notify("Tunggu foto galeri selesai diproses.","error");
     if (!sessionReady()) return notify("Tunggu sesi terhubung sebelum mengambil foto baru.","error");
     const mark = generation;
     if (!clock || currentStamp() > clock.grant.issuedAt + 72*3600000) {
@@ -619,19 +715,9 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
             schedule();
             return;
           }
-          const oldId = account.drafts[key]?.id;
-          if (previews.has(oldId)) { URL.revokeObjectURL(previews.get(oldId)); previews.delete(oldId); }
-          account = updated;
-          previews.set(photo.id, URL.createObjectURL(blob));
           if (/Android/i.test(navigator.userAgent)) download(photo);
           hideModal();
-          if (type === "SALE" && slot === "receipt") {
-            const preview = document.getElementById("receipt-preview");
-            if (preview) preview.innerHTML = photoField(type, slot, "Foto nota pembelian");
-          } else {
-            const field = document.querySelector(`[data-field-camera="${type}"][data-field-slot="${slot}"]`);
-            if (field) field.closest(".field-photo").outerHTML = photoField(type, slot, field.closest(".field-photo").querySelector("b").textContent);
-          }
+          showPhotoDraft(type,slot,key,photo,updated);
         } catch (error) {
           status.textContent = error.message;
           shutter.disabled = false;
@@ -650,6 +736,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
 
   async function commit(type, payload = {}) {
     if (staging || !profile || !account) return;
+    if (galleryUpload) return notify("Tunggu foto galeri selesai diproses sebelum menyimpan aktivitas.","error");
     if (!sessionReady()) return notify("Tunggu sesi terhubung sebelum menyimpan aktivitas baru.","error");
     if (profile.outletClaim && type === "CHECKIN" && !navigator.onLine) {
       notify("Sambungkan internet untuk mengonfirmasi outlet dan check-in.","error");
@@ -922,6 +1009,11 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     root.addEventListener("click",event => {
       const target = event.target.closest("button");
       if (!target) return;
+      if (target.hasAttribute("data-field-pick-gallery")) {
+        if (!sessionReady()) return notify("Tunggu sesi terhubung sebelum memilih foto.","error");
+        if (!galleryUpload && !staging) target.closest(".field-photo").querySelector("[data-field-gallery]").click();
+        return;
+      }
       if (target.dataset.fieldCamera) camera(target.dataset.fieldCamera,target.dataset.fieldSlot);
       if (target.hasAttribute("data-field-retake-checkout") && recoverCheckout) camera("CHECKOUT","selfie",recoverCheckout);
       if (target.dataset.fieldMode && !staging) { mode = target.dataset.fieldMode; redraw(); }
@@ -958,6 +1050,10 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       row.querySelector("[data-opening-price-label]").hidden = !stocked;
     });
     root.addEventListener("change",event => {
+      if (event.target.matches("[data-field-gallery]")) {
+        selectGalleryPhoto(event.target);
+        return;
+      }
       if (event.target.matches("[data-lucky-gift]")) updateGiftChoices(event.target.form);
       if (event.target.id === "field-store") { chosenStore = event.target.value; redraw(); }
       if (event.target.id === "field-archive-date") archive().catch(error => notify(error.message,"error"));
