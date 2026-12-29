@@ -588,6 +588,8 @@
     } catch (error) {
       if (!button.isConnected || !hasOutletCredential(credential)) return;
       const failure = outletRecoveryError(error);
+      const inspect = $("#outlet-inspect");
+      if (inspect) inspect.hidden = failure.code !== "OUTLET_AUTH_UNAVAILABLE";
       status.textContent = failure.code === "NETWORK"
         ? "Server belum merespons. Sesi tetap tersimpan. Coba lanjutkan kembali."
         : failure.message + " · Ref " + credential.claimId.slice(0,8);
@@ -599,12 +601,90 @@
     }
   }
 
+  async function localOutletSummary(credential) {
+    const snapshot = await field.inspectLocalOutlet(credential.claimId);
+    const cached = outletWindow(credential)?.checkIn;
+    const shiftId = snapshot.shiftId || cached?.id;
+    // Text drafts live beside the IndexedDB queue and photo drafts.
+    let otherDraft = false;
+    if (shiftId) {
+      const cart = JSON.parse(localStorage.getItem("campina_field_cart/" + shiftId) || "null");
+      otherDraft = Boolean(cart?.items?.length || cart?.note || cart?.number || cart?.time);
+    }
+    if (snapshot.pendingSaleId) {
+      const lucky = JSON.parse(localStorage.getItem("campina_lucky/" + credential.claimId + "/" + snapshot.pendingSaleId) || "null");
+      otherDraft ||= Array.isArray(lucky) ? lucky.some(Boolean) :
+        Object.values(lucky?.counts || {}).some(qty => qty > 0);
+    }
+    return {...snapshot,outlet:snapshot.outlet || cached?.outlet,otherDraft,
+      canReset:!snapshot.queued && !snapshot.drafts && !otherDraft};
+  }
+
+  async function inspectOldOutlet(button) {
+    const credential = storedOutletCredential();
+    if (!credential || button.disabled) return;
+    button.disabled = true;
+    try {
+      const summary = await localOutletSummary(credential);
+      if (!button.isConnected || !hasOutletCredential(credential)) return;
+      const date = Number.isFinite(summary.startedAt) ? new Intl.DateTimeFormat("id-ID",{
+        timeZone:"Asia/Jakarta",dateStyle:"medium"
+      }).format(new Date(summary.startedAt)) : "";
+      showModal(`<h2>Sesi Outlet tersimpan</h2>
+        <p>${esc([summary.name,summary.storeId,summary.outlet,date].filter(Boolean).join(" · ") || "Nama dan outlet tidak tersedia di browser ini.")}</p>
+        <p>${summary.queued} aktivitas antre · ${summary.drafts} draft foto${summary.otherDraft ? " · Draft POS atau Lucky Dip tersimpan" : ""}</p>
+        <p>Ref ${esc(credential.claimId.slice(0,8))}</p>
+        <p>${summary.canReset ? "Reset melepas sesi lama dari browser agar SPG bisa memilih outlet kembali." :
+          "Masih ada data lokal. Kirim screenshot ini ke Admin agar antrean atau draft bisa diperiksa sebelum reset."}</p>
+        <p id="local-reset-status" role="status"></p>
+        <div class="modal-actions"><button type="button" data-modal-close class="btn btn-light">Tutup</button>
+          ${summary.canReset ? '<button type="button" id="confirm-outlet-reset" class="btn btn-primary">Reset sesi di perangkat ini</button>' : ""}
+        </div>`);
+      $("#confirm-outlet-reset",modalRoot)?.addEventListener("click",event => resetOldOutlet(credential,event.currentTarget));
+    } catch {
+      toast("Data lokal belum bisa dibaca. Pertahankan sesi dan coba lagi.","error");
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
+  }
+
+  async function resetOldOutlet(credential, button) {
+    const status = $("#local-reset-status",modalRoot);
+    if (!navigator.onLine) { status.textContent = "Sambungkan internet untuk memvalidasi sesi sebelum reset."; return; }
+    button.disabled = true;
+    status.textContent = "Memeriksa sesi dan antrean…";
+    try {
+      try {
+        await api("outletResume",credential,false);
+        status.textContent = "Server masih mengenali sesi. Tutup panel dan lanjutkan sesi.";
+        return;
+      } catch (error) {
+        if (outletRecoveryError(error).code !== "OUTLET_AUTH_UNAVAILABLE") throw error;
+      }
+      if (!button.isConnected || !hasOutletCredential(credential)) return;
+      if (!(await localOutletSummary(credential)).canReset) {
+        status.textContent = "Ada antrean atau draft lokal. Reset ditahan.";
+        return;
+      }
+      if (!button.isConnected || !hasOutletCredential(credential)) return;
+      removeOutletCredential(credential);
+      setLocalRecord(OUTLET_WINDOW_KEY,null);
+      clearSession();
+      toast("Sesi lokal direset. Pilih outlet untuk memulai sesi baru.","success");
+    } catch {
+      status.textContent = "Validasi belum berhasil. Sesi lokal masih tersimpan; coba lagi saat koneksi stabil.";
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
+  }
+
   function outletLoginForm(message) {
     if (CFG.apiUrl && storedOutletCredential()) {
       const status = message || (outletWindowExpired() ? "Sesi 12 jam berakhir. Lanjutkan sesi outlet saat online." : "") || (navigator.onLine ? "Sesi tersimpan di browser ini." : "Sesi tersimpan. Sambungkan internet untuk melanjutkan.");
       return `<div class="login-form"><h2>Lanjutkan Sesi Outlet</h2>
         <p id="outlet-status" role="status">${esc(status)}</p>
-        <button type="button" class="btn btn-primary btn-block" id="outlet-resume">Lanjutkan sesi</button></div>`;
+        <button type="button" class="btn btn-primary btn-block" id="outlet-resume">Lanjutkan sesi</button>
+        <button type="button" class="btn btn-light btn-block" id="outlet-inspect" hidden>Periksa sesi lama</button></div>`;
     }
     return `<form class="login-form" id="outlet-form">
       <h2>Mulai Sesi Outlet</h2>
@@ -651,6 +731,7 @@
     stopOutletChoices();
     $("#login-form")?.addEventListener("submit", doLogin);
     $("#outlet-resume")?.addEventListener("click",event => resumeOutlet(event.currentTarget,true));
+    $("#outlet-inspect")?.addEventListener("click",event => inspectOldOutlet(event.currentTarget));
     const outletForm = $("#outlet-form");
     if (!outletForm || !CFG.apiUrl) return;
     outletForm.kp.addEventListener("change", () => loadAvailableOutlets(outletForm,true));
@@ -2335,6 +2416,7 @@
   async function handleAction(button) {
     const action=button.dataset.action;
     if(action==="field-login") return recoverActiveOutlet(button);
+    if(action==="inspect-local-outlet") return inspectOldOutlet(button);
     if(action==="logout") return logout();
     if(action==="checkout") return checkout();
     if (action === "refresh") {
