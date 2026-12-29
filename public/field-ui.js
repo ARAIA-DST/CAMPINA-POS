@@ -82,6 +82,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
   let retryAfter = 0;
   let syncBlocked = false;
   let sessionRejected = false;
+  let outletUnavailable = false;
   let optionalPhotoRepair;
   let setupRequest;
   let lastSync;
@@ -268,7 +269,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     luckyDraftId = "";
     retryMs = 1500;
     retryAfter = 0;
-    syncBlocked = sessionRejected = false;
+    syncBlocked = sessionRejected = outletUnavailable = false;
     optionalPhotoRepair = null;
     setupRequest = lastSync = null;
     forceRefresh = false;
@@ -299,6 +300,25 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       if (config) return { userId:owner, name:String(config.spgName || "SPG"), role:"SPG", outletClaim:true };
     } catch {} // Resume from the server when the local cache is unavailable.
     return null;
+  }
+
+  async function inspectLocalOutlet(owner) {
+    const record = await read("accounts",owner);
+    if (record && (!Array.isArray(record.queue) || !record.drafts || typeof record.drafts !== "object" || Array.isArray(record.drafts))) {
+      throw new Error("Antrean lokal tidak dapat diperiksa.");
+    }
+    const state = record?.state;
+    const store = state?.config || record?.stores?.[0]?.program?.config;
+    return {
+      name:store?.spgName,
+      outlet:store?.storeName,
+      storeId:store?.storeId,
+      startedAt:state?.startedAt,
+      shiftId:state?.shiftId,
+      pendingSaleId:state?.pending?.saleOperationId,
+      queued:record?.queue?.length || 0,
+      drafts:Object.keys(record?.drafts || {}).length
+    };
   }
 
   async function loadDraftPreviews(owner, drafts) {
@@ -425,7 +445,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     account = updated;
     if (!account.stores.some(row => String(row.storeId) === chosenStore)) chosenStore = String(account.stores[0]?.storeId || "");
     currentError = "";
-    sessionRejected = claimExpired = false;
+    sessionRejected = claimExpired = outletUnavailable = false;
     if (!account.queue.some(event => event.id === optionalPhotoRepair?.id)) optionalPhotoRepair = null;
     if (account.queue[0]?.id !== recoverPhoto?.id) recoverPhoto = null;
     lastSync = new Date();
@@ -439,6 +459,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       ? "Server belum menerima sesi outlet. Pilih Login kembali untuk memvalidasi langsung ke server."
       : error.message;
     syncBlocked = sessionRejected = true;
+    outletUnavailable = error.code === "OUTLET_AUTH_UNAVAILABLE";
     currentError = (detail || "Validasi sesi outlet belum berhasil.") + (ref ? " · Ref " + ref.slice(0,8) : "");
     updateStatus();
   }
@@ -527,6 +548,8 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       login.hidden = !claimExpired && !sessionRejected;
       if (!login.disabled) login.textContent = claimExpired && !pending() ? "Pilih outlet kembali" : "Login kembali";
     }
+    const localReset = document.getElementById("field-local-reset");
+    if (localReset) localReset.hidden = !outletUnavailable || running;
     const repair = document.getElementById("field-optional-photo");
     if (repair) {
       repair.hidden = running || !optionalPhotoRepair || optionalPhotoRepair.id !== head?.id;
@@ -1274,6 +1297,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       <small id="field-prepare-status" role="status"></small>
       ${button("Sinkronkan tanpa foto opsional",'id="field-optional-photo" data-field-optional-photo hidden')}
       ${button("Login kembali",'id="field-login" data-action="field-login" hidden')}
+      ${button("Periksa sesi lama",'id="field-local-reset" data-action="inspect-local-outlet" hidden')}
       ${button("Ambil ulang selfie check-out",'id="field-checkout-retake" data-field-retake-checkout hidden')}
       ${galleryPicker("CHECKOUT","selfie","Selfie check-out",true)}</div>`;
   }
@@ -1728,7 +1752,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     archive().catch(error => notify(error.message,"error"));
   }
 
-  return { clear,start,cachedProfile,schedule,resume,retrySync,showAuthFailure,updateStatus,stopCamera,render,bind,photoField,sellingProducts,pending,canAbandonClaim:() => claimExpired,
+  return { clear,start,cachedProfile,inspectLocalOutlet,schedule,resume,retrySync,showAuthFailure,updateStatus,stopCamera,render,bind,photoField,sellingProducts,pending,canAbandonClaim:() => claimExpired,
     loadingLocal:() => localLoading, storageReady:() => Boolean(account),
     sale:(items,receipt) => commit("SALE",{ items, ...receipt, ...(account?.luckyOneToOne ? {luckyOneToOne:true} : {}) }), available:sku => state()?.stock?.selling[sku] || 0,
     active:() => Boolean(profile), state };
