@@ -5,7 +5,7 @@ const CampinaFieldRules = (() => {
   const categories = ["selling", "sampling", "gimmick"];
   const slots = {
     CHECKIN:["selfie"], OPENING:categories, SALE:["receipt"], LUCKY:["gift"], SAMPLE:[],
-    BREAK:["selfie"], RESUME:[], REFILL:["delivery","stock"], CLOSING:categories, CHECKOUT:["selfie"]
+    BREAK:["selfie"], RESUME:[], STOCK_ADJUST:[], REFILL:["delivery","stock"], CLOSING:categories, CHECKOUT:["selfie"]
   };
   // Slot codes are stable storage values. Zero means "Belum Beruntung".
   const drawKeys = ["","sugarcone","creamBag","mangkok","sticker","sendok","ganci","magnet","koper"];
@@ -246,6 +246,32 @@ const CampinaFieldRules = (() => {
           s.sampling[key] += amount;
           s.daily.samples += amount;
         });
+        break;
+      }
+      case "STOCK_ADJUST": {
+        require(phase === "ACTIVE" || phase === "LUCKY", "Kelola stok hanya tersedia selama sesi outlet aktif.");
+        const reason = typeof p.reason === "string" ? p.reason.trim() : "";
+        require(reason.length > 0 && reason.length <= 300, "Isi alasan koreksi stok, maksimal 300 karakter.");
+        require(Array.isArray(p.changes) && p.changes.length > 0 &&
+          p.changes.length <= categories.reduce((sum, group) => sum + Object.keys(s.stock[group]).length,0),
+          "Masukkan setidaknya satu perubahan stok yang valid.");
+        const seen = new Set();
+        for (const change of p.changes) {
+          const {group,key,from,to,price} = change || {};
+          require(categories.includes(group) && Object.prototype.hasOwnProperty.call(s.stock[group],key), "Produk atau kategori koreksi stok tidak valid.");
+          const item = group + "/" + key;
+          require(!seen.has(item), "Ada produk yang dikoreksi lebih dari sekali.");
+          seen.add(item);
+          require(from === s.stock[group][key], "Saldo " + key + " sudah berubah. Buka ulang Kelola Stok.");
+          qty(to);
+          require(to !== from, "Jumlah stok baru harus berbeda dari saldo sebelumnya.");
+          if (group === "selling" && to > 0 && !(s.config.catalog[key].price > 0)) {
+            require(Number.isSafeInteger(price) && price > 0 && price <= 1e9, "Isi harga jual untuk " + s.config.catalog[key].name + ".");
+            s.config.catalog[key].price = price;
+          } else require(price === undefined, "Harga produk yang sudah aktif tidak dapat diubah dari Kelola Stok.");
+          s.stock[group][key] = to;
+        }
+        s.lastStockAdjustment = {at:event.at,reason,items:seen.size};
         break;
       }
       case "REFILL": {

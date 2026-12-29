@@ -1165,3 +1165,24 @@ body.modal-open { overflow: hidden; }
 .pwa-install-banner div { flex: 1 1 160px; }
 .pwa-install-banner p { margin: 3px 0 0; }
 body.modal-open .pwa-install-banner { display: none; }
+
+.lucky-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill,minmax(min(100%,132px),1fr));
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+.lucky-card {
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-well);
+  min-width: 0;
+}
+.lucky-card-art { display: grid; place-items: center; min-height: 40px; }
+.lucky-card-title { font-weight: 700; overflow-wrap: anywhere; }
+.lucky-card .pos-stepper input { min-width: 0; min-height: 38px; font-size: 1rem; }
+.lucky-card input:invalid { outline: 2px solid #a12525; }

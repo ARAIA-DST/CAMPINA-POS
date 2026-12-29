@@ -95,23 +95,21 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
   let retryDue = 0;
   let retryEarliest = 0;
   let forceRefresh = false;
-  let luckyChoices = [];
+  let luckyCounts = {};
   let stream;
   let addressCache = [];
   let recentGps;
   let cleanupAfter = 0;
   let archivePhotos = new Map();
   let recoverPhoto = null;
-  let luckyPage = 0;
   let luckyDraftId = "";
-  const luckyPageSize = 30;
   const boundRoots = new WeakSet();
   const previews = new Map();
   const rules = CampinaFieldRules;
   const phases = { OPENING:"Stok awal", ACTIVE:"Sesi outlet aktif", LUCKY:"Lucky Dip", BREAK:"Istirahat",
     CHECKOUT:"Check-out", CLOSED:"Sesi outlet selesai" };
   const titles = { CHECKIN:"Selfie check-in", OPENING:"Stok awal", SALE:"Struk transaksi", SAMPLE:"Sampling Activity", LUCKY:"Bukti penyerahan gimmick",
-    BREAK:"Selfie istirahat", REFILL:"Refill gimmick", CLOSING:"Stok akhir", CHECKOUT:"Selfie check-out" };
+    BREAK:"Selfie istirahat", STOCK_ADJUST:"Koreksi stok", REFILL:"Refill gimmick", CLOSING:"Stok akhir", CHECKOUT:"Selfie check-out" };
   const transient = new Set(["NETWORK","RETRY_SALE","SESSION_CHANGED"]);
   const interruptedStorage = new Set(["AbortError","InvalidStateError","UnknownError"]);
   const storageRetryable = error => interruptedStorage.has(error?.name) || error?.code === "FIELD_STORAGE_RETRY";
@@ -267,7 +265,6 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     chosenStore = currentError = "";
     claimExpired = false;
     recoverPhoto = null;
-    luckyPage = 0;
     luckyDraftId = "";
     retryMs = 1500;
     retryAfter = 0;
@@ -275,7 +272,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     optionalPhotoRepair = null;
     setupRequest = lastSync = null;
     forceRefresh = false;
-    luckyChoices = [];
+    luckyCounts = {};
     addressCache = [];
     recentGps = null;
     cleanupAfter = 0;
@@ -415,6 +412,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
         sugarconeInDraw:fresh.sugarconeInDraw === true,
         luckyOneToOne:fresh.luckyOneToOne === true, locationFallback:fresh.locationFallback === true,
         queuedPhotoRepair:fresh.queuedPhotoRepair === true, sellingReconciliation:fresh.sellingReconciliation === true,
+        stockAdjustment:fresh.stockAdjustment === true,
         stores:record.queue.length || advanced ? record.stores : fresh.stores,
         state:record.queue.length || advanced ? record.state : fresh.state };
     },null,acknowledged);
@@ -422,17 +420,43 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     const needsRedraw = !account || (account.queue[0]?.type === "CHECKIN" && updated.queue[0]?.type !== "CHECKIN") ||
       account.state?.shiftId !== updated.state?.shiftId ||
       account.state?.seq !== updated.state?.seq || account.manualLucky !== updated.manualLucky ||
-      account.sellingReconciliation !== updated.sellingReconciliation || account.sugarconeInDraw !== updated.sugarconeInDraw || account.luckyOneToOne !== updated.luckyOneToOne || account.legacyShift !== updated.legacyShift ||
+      account.stockAdjustment !== updated.stockAdjustment || account.sellingReconciliation !== updated.sellingReconciliation || account.sugarconeInDraw !== updated.sugarconeInDraw || account.luckyOneToOne !== updated.luckyOneToOne || account.legacyShift !== updated.legacyShift ||
       (!updated.state && JSON.stringify(account.stores) !== JSON.stringify(updated.stores));
     account = updated;
     if (!account.stores.some(row => String(row.storeId) === chosenStore)) chosenStore = String(account.stores[0]?.storeId || "");
     currentError = "";
-    sessionRejected = false;
+    sessionRejected = claimExpired = false;
     if (!account.queue.some(event => event.id === optionalPhotoRepair?.id)) optionalPhotoRepair = null;
     if (account.queue[0]?.id !== recoverPhoto?.id) recoverPhoto = null;
     lastSync = new Date();
     project(account);
     return needsRedraw;
+  }
+
+  function showAuthFailure(error) {
+    const ref = account?.queue[0]?.id || profile?.userId;
+    const detail = error.code === "SESSION_EXPIRED"
+      ? "Server belum menerima sesi outlet. Pilih Login kembali untuk memvalidasi langsung ke server."
+      : error.message;
+    syncBlocked = sessionRejected = true;
+    currentError = (detail || "Validasi sesi outlet belum berhasil.") + (ref ? " · Ref " + ref.slice(0,8) : "");
+    updateStatus();
+  }
+
+  function retrySync() {
+    if (!navigator.onLine) {
+      notify("Antrean tersimpan. Sambungkan internet untuk sinkronisasi.","error");
+      return;
+    }
+    if (running) { retryRequested = true; updateStatus(); return; }
+    forceRefresh = true;
+    syncBlocked = false;
+    retryAfter = 0;
+    retryMs = 1500;
+    currentError = "";
+    cancelScheduledSync();
+    updateStatus();
+    schedule(0);
   }
 
   function cancelScheduledSync() {
@@ -500,8 +524,8 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       : "Semua aktivitas sesi outlet tersinkron.";
     const login = document.getElementById("field-login");
     if (login) {
-      login.hidden = !claimExpired && !currentError.includes("login kembali");
-      login.textContent = claimExpired ? "Pilih outlet kembali" : "Login kembali";
+      login.hidden = !claimExpired && !sessionRejected;
+      if (!login.disabled) login.textContent = claimExpired && !pending() ? "Pilih outlet kembali" : "Login kembali";
     }
     const repair = document.getElementById("field-optional-photo");
     if (repair) {
@@ -760,9 +784,8 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
         } else if (error.code === "OUTLET_RESUME_BUSY") {
           forceRefresh = true;
           currentError = error.message;
-        } else if (error.code === "SESSION_EXPIRED") {
-          sessionRejected = true;
-          currentError = "Sinkronisasi tertunda. Silakan login kembali saat online.";
+        } else if (error.code === "SESSION_EXPIRED" || error.code === "OUTLET_AUTH_UNAVAILABLE") {
+          showAuthFailure(error);
         } else {
           const photoError = ["FIELD_EVIDENCE_MISSING","FIELD_EVIDENCE_INVALID","FIELD_PHOTO_LOCATION","FIELD_PHOTO_TIME"].includes(error.code);
           if (event && photoError && error.photoOptional && event.photos?.[error.photoSlot]) {
@@ -1218,12 +1241,12 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       Object.values(photos).forEach(photo => {
         if (previews.has(photo.id)) { URL.revokeObjectURL(previews.get(photo.id)); previews.delete(photo.id); }
       });
-      if (type === "SALE") { luckyChoices = []; luckyPage = 0; luckyDraftId = ""; resetSale(); }
+      if (type === "SALE") { luckyCounts = {}; luckyDraftId = ""; resetSale(); }
       if (type === "LUCKY") {
         saveLuckyDraft(initial.pending.saleOperationId,null);
-        luckyChoices = []; luckyPage = 0; luckyDraftId = "";
+        luckyCounts = {}; luckyDraftId = "";
       }
-      if (type === "CHECKIN" || type === "LUCKY" || type === "RESUME" || type === "REFILL") mode = "POS";
+      if (["CHECKIN","LUCKY","RESUME","REFILL","STOCK_ADJUST"].includes(type)) mode = "POS";
       project(account);
       redraw();
       notify("Aktivitas tersimpan di perangkat.","success");
@@ -1341,13 +1364,25 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
   function restoreLuckyDraft(id, count) {
     if (luckyDraftId === id) return;
     luckyDraftId = id;
-    luckyPage = 0;
-    luckyChoices = Array(count).fill("");
+    luckyCounts = {};
     try {
       const saved = JSON.parse(localStorage.getItem(luckyDraftKey(id)) || "null");
-      if (!Array.isArray(saved) || saved.length !== count) return;
-      luckyChoices = saved.map(value => value === "no-prize" || Object.hasOwn(rules.gifts,value) ? value : "");
+      if (Array.isArray(saved) && saved.length === count) {
+        for (const key of saved) {
+          if (key === "no-prize" || Object.hasOwn(rules.gifts,key)) luckyCounts[key] = (luckyCounts[key] || 0) + 1;
+        }
+      } else if (saved?.count === count) {
+        for (const [key,qty] of Object.entries(saved.counts || {})) {
+          if ((key === "no-prize" || Object.hasOwn(rules.gifts,key)) && Number.isSafeInteger(qty) && qty >= 0 && qty <= count) {
+            luckyCounts[key] = qty;
+          }
+        }
+      }
     } catch {}
+  }
+
+  function luckyTotal() {
+    return Object.values(luckyCounts).reduce((sum,qty) => sum + qty,0);
   }
 
   function luckyView() {
@@ -1355,49 +1390,104 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     const sugarconeInDraw = current.pending.luckyOneToOne || account.sugarconeInDraw === true;
     const draw = rules.manualLuckyPreview(current,sugarconeInDraw);
     const ruleInput = sugarconeInDraw ? '<input type="hidden" name="sugarconeInDraw" value="yes">' : "";
-    const refill = button("Refill gimmick",'data-field-mode="REFILL"');
+    const refill = button("Refill gimmick",'data-field-mode="REFILL"') +
+      (account.stockAdjustment ? button("Kelola Stok",'data-field-mode="STOCK_ADJUST"') : "");
+    if (mode === "STOCK_ADJUST" && account.stockAdjustment) return stockAdjustmentView();
     if (mode === "REFILL") return refillView();
     if (!account.manualLucky) return section("Lucky Dip", "<p>Sinkronkan aplikasi untuk mencatat hasil Lucky Dip.</p>");
     if (draw.error) return section("Lucky Dip",`<p>${e(draw.error)}</p>${refill}`);
-    if (!current.pending.eligible) return section("Lucky Dip", form("LUCKY",ruleInput + "<p>Struk ini tidak memuat SKU promo. Tidak ada undian atau gimmick yang perlu dicatat.</p>","Kembali ke POS"));
+    if (!draw.count) return section("Lucky Dip", form("LUCKY",ruleInput + "<p>Struk ini tidak memuat SKU promo. Tidak ada undian atau gimmick yang perlu dicatat.</p>","Kembali ke POS"));
     restoreLuckyDraft(current.pending.saleOperationId,draw.count);
-    const choices = [["no-prize","Belum beruntung"], ...draw.available.map(key => [key,`${rules.gifts[key]} · ${format(draw.inventory[key])} tersedia`])];
-    const start = luckyPage * luckyPageSize;
-    const end = Math.min(start + luckyPageSize,draw.count);
-    const result = Array.from({length:end - start}, (_,offset) => {
-      const i = start + offset;
-      return `<li class="field-draw-choice">
-      <label class="field"><span>Undian ${i+1}</span><select data-lucky-gift="${i}" aria-label="Hasil undian ${i+1}">
-      <option value="">Pilih hasil</option>${choices.map(([key,label]) => `<option value="${e(key)}" ${key === "no-prize" ? "" : `data-stock="${draw.inventory[key]}"`} ${luckyChoices[i] === key ? "selected" : ""}>${e(label)}</option>`).join("")}
-      </select></label><span data-lucky-icon>${giftIcon(luckyChoices[i])}</span></li>`;
+    const keys = ["no-prize",...Object.keys(rules.gifts).filter(key => sugarconeInDraw || key !== "sugarcone")];
+    const cards = keys.map(key => {
+      const isNoPrize = key === "no-prize";
+      const label = isNoPrize ? "Belum beruntung" : rules.gifts[key];
+      const capacity = isNoPrize ? draw.count : draw.inventory[key];
+      const qty = luckyCounts[key] || 0;
+      return `<li class="lucky-card" data-lucky-card>
+        <div class="lucky-card-art">${isNoPrize ? icon("basket") : giftIcon(key)}</div>
+        <label class="lucky-card-title" for="lucky-qty-${key}">${e(label)}</label>
+        <small>${isNoPrize ? "Tanpa hadiah" : "Stok " + format(capacity)}</small>
+        <div class="pos-stepper pos-card-stepper">
+          <button type="button" data-lucky-step="-1" aria-label="Kurangi ${e(label)}">−</button>
+          <input id="lucky-qty-${key}" type="text" inputmode="numeric" autocomplete="off"
+            data-lucky-qty="${key}" data-lucky-stock="${capacity}" value="${qty}">
+          <button type="button" data-lucky-step="1" aria-label="Tambah ${e(label)}">+</button>
+        </div>
+      </li>`;
     }).join("");
-    const summary = sugarconeInDraw ? draw.count + " kesempatan Lucky Dip" :
-      draw.count + " kesempatan Lucky Dip · " + draw.direct + " Sugarcone bonus langsung";
-    return section("Lucky Dip",form("LUCKY",`${ruleInput}<p class="field-gift-summary">${sugarconeInDraw ? icon("basket") : giftIcon("sugarcone")}<span>${e(summary)}</span></p>
-      <p class="subhead">Catat hasil setiap undian yang sudah dilakukan di outlet.${sugarconeInDraw ? " Sugarcone termasuk dalam pilihan hadiah undian." : ""}</p>
-      <p id="field-lucky-progress" role="status"></p>
-      <div class="field-nav">
-        ${button("Belum beruntung untuk slot kosong di halaman ini",'data-lucky-fill')}
-        ${start ? button("Sebelumnya",'data-lucky-page="-1"') : ""}
-        <span>Slot ${start + 1}–${end} dari ${draw.count}</span>
-        ${end < draw.count ? button("Berikutnya",'data-lucky-page="1"') : ""}
+    const summary = format(draw.count) + " kesempatan Lucky Dip" +
+      (sugarconeInDraw ? "" : " · " + format(draw.direct) + " Sugarcone bonus langsung");
+    return section("Lucky Dip",form("LUCKY",`${ruleInput}<p class="field-gift-summary">${icon("basket")}<span>${e(summary)}</span></p>
+      <p class="subhead">Masukkan jumlah per hadiah sesuai hasil undian. Gunakan Belum beruntung untuk undian tanpa hadiah.</p>
+      <div data-lucky-panel data-lucky-count="${draw.count}">
+        <p id="field-lucky-progress" role="status"></p>
+        ${button("Isi sisa sebagai Belum beruntung",'data-lucky-fill')}
+        <ul class="lucky-card-grid">${cards}</ul>
+        <p data-lucky-error role="status" class="subhead" hidden></p>
       </div>
-      <ul class="field-draws">${result}</ul>${photoField("LUCKY","gift","Foto bukti aktivitas Lucky Dip")}`,"Simpan dan kembali ke POS") + refill);
+      ${photoField("LUCKY","gift","Foto bukti aktivitas Lucky Dip")}`,"Simpan dan kembali ke POS") + refill);
   }
 
-  function updateGiftChoices(form) {
-    const selects = [...form.querySelectorAll("[data-lucky-gift]")];
-    const progress = document.getElementById("field-lucky-progress");
-    if (progress) progress.textContent = luckyChoices.filter(Boolean).length + " dari " + luckyChoices.length + " hasil tercatat.";
-    const selected = new Map();
-    for (const value of luckyChoices) selected.set(value, (selected.get(value) || 0) + 1);
-    selects.forEach(select => {
-      [...select.options].forEach(option => {
-        option.disabled = option.hasAttribute("data-stock") && select.value !== option.value &&
-          (selected.get(option.value) || 0) >= Number(option.dataset.stock);
-      });
-      select.closest(".field-draw-choice").querySelector("[data-lucky-icon]").innerHTML = giftIcon(select.value);
-    });
+  function updateLuckyControls(panel) {
+    const total = luckyTotal();
+    const remaining = Number(panel.dataset.luckyCount) - total;
+    panel.querySelector("#field-lucky-progress").textContent = format(total) + " dari " +
+      format(Number(panel.dataset.luckyCount)) + " undian tercatat · " +
+      (remaining >= 0 ? "Sisa " + format(remaining) : "Kelebihan " + format(-remaining));
+    panel.querySelector("[data-lucky-fill]").disabled = remaining <= 0 || Boolean(panel.querySelector("input:invalid"));
+    for (const card of panel.querySelectorAll("[data-lucky-card]")) {
+      const input = card.querySelector("[data-lucky-qty]");
+      const qty = luckyCounts[input.dataset.luckyQty] || 0;
+      card.querySelector('[data-lucky-step="-1"]').disabled = qty === 0 && input.validity.valid;
+      card.querySelector('[data-lucky-step="1"]').disabled = remaining <= 0 || qty >= Number(input.dataset.luckyStock);
+    }
+    const invalid = panel.querySelector("input:invalid");
+    const feedback = panel.querySelector("[data-lucky-error]");
+    feedback.hidden = !invalid;
+    feedback.textContent = invalid?.validationMessage || "";
+  }
+
+  function setLuckyQty(input, qty, panel, resetInput = false) {
+    const key = input.dataset.luckyQty;
+    const previous = luckyCounts[key] || 0;
+    const count = Number(panel.dataset.luckyCount);
+    const error = !Number.isSafeInteger(qty) || qty < 0 ? "Masukkan angka bulat 0 atau lebih."
+      : qty > Number(input.dataset.luckyStock) ? "Jumlah melebihi stok hadiah yang tersedia."
+      : qty > previous && luckyTotal() - previous + qty > count ? "Jumlah hasil melebihi kesempatan undian." : "";
+    input.setCustomValidity(error);
+    if (!error) {
+      luckyCounts[key] = qty;
+      if (resetInput) input.value = String(qty);
+      saveLuckyDraft(luckyDraftId,{count,counts:luckyCounts});
+    }
+    updateLuckyControls(panel);
+  }
+
+  function stockAdjustmentView() {
+    const current = state();
+    const sections = [
+      ["selling","Selling","pcs",Object.fromEntries(Object.entries(current.config.catalog).map(([sku,product]) => [sku,product.name + " · " + sku]))],
+      ["sampling","Sampling","cup",rules.samples],
+      ["gimmick","Gimmick","pcs",rules.gifts]
+    ];
+    const inputs = sections.map(([group,title,unit,labels]) => `<fieldset><legend>${title} (${unit})</legend>
+      <div class="field-count-grid">${Object.entries(current.stock[group]).map(([key,qty]) => {
+        const label = labels[key] || key;
+        const needsPrice = group === "selling" && !(current.config.catalog[key].price > 0);
+        return `<div class="field-price-row" data-stock-row>
+          <label class="field"><span>${e(label)}</span><small>Saldo sebelum koreksi ${format(qty)} ${unit}</small>
+            <input type="number" data-stock-current="${qty}" data-stock-group="${group}" data-stock-key="${e(key)}"
+              value="${qty}" min="0" max="1000000" step="1" inputmode="numeric" required>
+          </label>
+          ${needsPrice ? '<label class="field" data-stock-price-label hidden><span>Harga jual per unit (Rp)</span><input type="number" min="1" max="1000000000" step="1" inputmode="numeric" data-stock-price disabled></label>' : ""}
+        </div>`;
+      }).join("")}</div></fieldset>`).join("");
+    const last = current.lastStockAdjustment;
+    return section("Kelola Stok",`<p class="subhead">Isi saldo fisik yang tersisa saat ini. Penjualan, sampling, dan hadiah yang sudah dicatat tetap dihitung.</p>
+      ${last ? `<p class="subhead">Koreksi terakhir · ${format(last.items)} item · ${e(last.reason)}</p>` : ""}
+      ${form("STOCK_ADJUST",inputs + '<label class="field">Alasan koreksi<textarea name="reason" maxlength="300" required></textarea></label>',"Simpan koreksi stok")}
+      ${button("Kembali",'data-field-mode="POS"')}`);
   }
 
   function refillView() {
@@ -1472,6 +1562,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     else if (phase === "CHECKOUT") body = section("Check-out",form("CHECKOUT","<p>Ambil atau unggah selfie check-out. Setelah tersinkron, report WhatsApp dapat dikirim dari mana saja.</p>" + photoField("CHECKOUT","selfie","Selfie check-out"),"Simpan check-out"));
     else {
       const controls = [["POS","Input Sales","receipt"],["SAMPLE","Free Sampling","package"],["REFILL","Refill","plus"],
+        ...(account.stockAdjustment ? [["STOCK_ADJUST","Kelola Stok","package"]] : []),
         ["BREAK","Istirahat","clock"],["CLOSING","Closing","check"],["ARCHIVE","Arsip foto","camera"]];
       const menu = `<nav class="field-nav" aria-label="Aktivitas SPG">${controls.map(([key,label,glyph]) =>
         `<button type="button" class="btn ${mode === key ? "btn-primary" : "btn-light"}"
@@ -1484,6 +1575,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       } else if (mode === "BREAK") body = section("Mulai istirahat",form("BREAK",photoField("BREAK","selfie","Selfie dan GPS istirahat"),"Mulai istirahat"));
       else if (mode === "CLOSING") body = stockView("CLOSING");
       else if (mode === "REFILL") body = refillView();
+      else if (mode === "STOCK_ADJUST" && account.stockAdjustment) body = stockAdjustmentView();
       else if (mode === "ARCHIVE") body = archiveView();
       else body = sale();
       body = menu + body;
@@ -1517,35 +1609,21 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       if (target.hasAttribute("data-field-optional-photo")) removeOptionalPhoto();
       if (target.dataset.fieldCamera) camera(target.dataset.fieldCamera,target.dataset.fieldSlot);
       if (target.hasAttribute("data-field-retake-checkout") && recoverPhoto) camera(recoverPhoto.type,recoverPhoto.slot,recoverPhoto.id);
-      if (!staging && target.dataset.luckyPage) { luckyPage += Number(target.dataset.luckyPage); redraw(); }
-      if (!staging && target.hasAttribute("data-lucky-fill")) {
-        const form = target.closest("form");
-        for (const input of form.querySelectorAll("[data-lucky-gift]")) {
-          if (!input.value) luckyChoices[Number(input.dataset.luckyGift)] = input.value = "no-prize";
+      if (!staging && (target.dataset.luckyStep || target.hasAttribute("data-lucky-fill"))) {
+        const panel = target.closest("[data-lucky-panel]");
+        if (target.disabled || !panel) return;
+        if (target.hasAttribute("data-lucky-fill")) {
+          const input = panel.querySelector('[data-lucky-qty="no-prize"]');
+          setLuckyQty(input,(luckyCounts["no-prize"] || 0) + Number(panel.dataset.luckyCount) - luckyTotal(),panel,true);
+        } else {
+          const input = target.closest("[data-lucky-card]").querySelector("[data-lucky-qty]");
+          const qty = luckyCounts[input.dataset.luckyQty] || 0;
+          setLuckyQty(input,Math.max(0,qty + Number(target.dataset.luckyStep)),panel,true);
         }
-        saveLuckyDraft(luckyDraftId,luckyChoices);
-        updateGiftChoices(form);
+        return;
       }
       if (target.dataset.fieldMode && !staging) { mode = target.dataset.fieldMode; redraw(); }
-      if (target.hasAttribute("data-field-retry")) {
-        if (!navigator.onLine) {
-          notify("Antrean tersimpan. Sambungkan internet untuk sinkronisasi.","error");
-          return;
-        }
-        if (running) {
-          retryRequested = true;
-          updateStatus();
-          return;
-        }
-        forceRefresh = true;
-        syncBlocked = false;
-        retryAfter = 0;
-        retryMs = 1500;
-        currentError = "";
-        cancelScheduledSync();
-        updateStatus();
-        schedule(0);
-      }
+      if (target.hasAttribute("data-field-retry")) retrySync();
       if (target.dataset.fieldSavePhoto) {
         const photo = archivePhotos.get(target.dataset.fieldSavePhoto);
         if (photo?.owner === profile?.userId) sharePhoto(photo);
@@ -1553,6 +1631,21 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     });
     root.addEventListener("input",event => {
       const input = event.target;
+      if (input.matches("[data-lucky-qty]")) {
+        const raw = input.value.trim();
+        setLuckyQty(input,/^\d*$/.test(raw) ? Number(raw) : NaN,input.closest("[data-lucky-panel]"));
+        return;
+      }
+      if (input.matches("[data-stock-current]")) {
+        const label = input.closest("[data-stock-row]").querySelector("[data-stock-price-label]");
+        if (label) {
+          const needs = input.valueAsNumber > 0 && input.valueAsNumber !== Number(input.dataset.stockCurrent);
+          const price = label.querySelector("[data-stock-price]");
+          label.hidden = price.disabled = !needs;
+          price.required = needs;
+        }
+        return;
+      }
       if (input.matches("[data-closing-expected]")) {
         const delta = input.valueAsNumber - Number(input.dataset.closingExpected);
         input.closest("label").querySelector("[data-closing-difference]").textContent =
@@ -1572,27 +1665,47 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
         selectGalleryPhoto(event.target);
         return;
       }
-      if (event.target.matches("[data-lucky-gift]")) {
-        luckyChoices[Number(event.target.dataset.luckyGift)] = event.target.value;
-        saveLuckyDraft(luckyDraftId,luckyChoices);
-        updateGiftChoices(event.target.form);
-      }
       if (event.target.id === "field-store") { chosenStore = event.target.value; redraw(); }
       if (event.target.id === "field-archive-date") archive().catch(error => notify(error.message,"error"));
+    });
+    root.addEventListener("keydown",event => {
+      if (event.key === "Enter" && event.target.matches("[data-lucky-qty]")) {
+        event.preventDefault();
+        if (event.target.reportValidity()) event.target.blur();
+      }
     });
     root.addEventListener("submit",event => {
       const type = event.target.dataset.fieldForm;
       if (!type) return;
       event.preventDefault();
       const fields = new FormData(event.target);
-      if (type === "LUCKY" && luckyChoices.some(value => !value)) {
-        luckyPage = Math.floor(luckyChoices.indexOf("") / luckyPageSize);
-        redraw();
-        return notify("Lengkapi hasil setiap slot undian terlebih dahulu.","error");
+      if (type === "STOCK_ADJUST") {
+        const changes = [...event.target.querySelectorAll("[data-stock-current]")].flatMap(input => {
+          const {stockCurrent,stockGroup:group,stockKey:key} = input.dataset;
+          const from = Number(stockCurrent), to = input.valueAsNumber;
+          if (from === to) return [];
+          const price = input.closest("[data-stock-row]").querySelector("[data-stock-price]:enabled");
+          return [{group,key,from,to,...(price ? {price:price.valueAsNumber} : {})}];
+        });
+        return commit(type,{reason:String(fields.get("reason") || "").trim(),changes});
       }
-      const payload = type === "LUCKY" ? { luckyOutcomes:state()?.pending?.eligible ? [...luckyChoices] : [],
-        ...(fields.get("sugarconeInDraw") === "yes" ? { sugarconeInDraw:true } : {}) } : {};
-      fields.delete("giftChoice");
+      let payload = {};
+      if (type === "LUCKY") {
+        const current = state();
+        const sugarconeInDraw = fields.get("sugarconeInDraw") === "yes";
+        const draw = rules.manualLuckyPreview(current,sugarconeInDraw);
+        if (draw.error) return notify(draw.error,"error");
+        if (draw.count && luckyTotal() !== draw.count) {
+          return notify("Jumlah hasil harus sama dengan " + format(draw.count) + " undian. Isi sisa sebagai Belum beruntung jika sesuai hasil.","error");
+        }
+        if (draw.count && Object.entries(luckyCounts).some(([key,qty]) =>
+          qty > 0 && key !== "no-prize" && (!draw.available.includes(key) || qty > draw.inventory[key]))) {
+          return notify("Sesuaikan jumlah hadiah dengan stok yang tersedia.","error");
+        }
+        const luckyOutcomes = draw.count
+          ? Object.entries(luckyCounts).flatMap(([key,qty]) => Array(qty).fill(key)) : [];
+        payload = { luckyOutcomes, ...(sugarconeInDraw ? {sugarconeInDraw:true} : {}) };
+      }
       fields.delete("sugarconeInDraw");
       for (const [key,value] of fields) {
         const [group,item] = key.split("/");
@@ -1610,12 +1723,12 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       bindWorkspace(root);
       boundRoots.add(root);
     }
-    const luckyForm = root.querySelector("[data-field-form=LUCKY]");
-    if (luckyForm?.querySelector("[data-lucky-gift]")) updateGiftChoices(luckyForm);
+    const luckyPanel = root.querySelector("[data-lucky-panel]");
+    if (luckyPanel) updateLuckyControls(luckyPanel);
     archive().catch(error => notify(error.message,"error"));
   }
 
-  return { clear,start,cachedProfile,schedule,resume,updateStatus,stopCamera,render,bind,photoField,sellingProducts,pending,canAbandonClaim:() => claimExpired,
+  return { clear,start,cachedProfile,schedule,resume,retrySync,showAuthFailure,updateStatus,stopCamera,render,bind,photoField,sellingProducts,pending,canAbandonClaim:() => claimExpired,
     loadingLocal:() => localLoading, storageReady:() => Boolean(account),
     sale:(items,receipt) => commit("SALE",{ items, ...receipt, ...(account?.luckyOneToOne ? {luckyOneToOne:true} : {}) }), available:sku => state()?.stock?.selling[sku] || 0,
     active:() => Boolean(profile), state };

@@ -381,10 +381,36 @@
         requestSession.token = token;
         requestSession.profile = profile;
         saveSession(requestSession);
-      }).finally(() => outletRenewals.delete(requestSession));
+      }).catch(error => { throw outletRecoveryError(error); })
+        .finally(() => outletRenewals.delete(requestSession));
       outletRenewals.set(requestSession,renewal);
     }
     return renewal;
+  }
+
+  function outletRecoveryError(error) {
+    if (error.code !== "SESSION_EXPIRED") return error;
+    return Object.assign(new Error("Server tidak dapat memulihkan sesi outlet ini. Antrean perangkat tetap tersimpan. Hubungi Admin dengan Ref sesi."),{
+      code:"OUTLET_AUTH_UNAVAILABLE"
+    });
+  }
+
+  async function recoverActiveOutlet(button) {
+    if (field.canAbandonClaim() && !field.pending()) return logout();
+    const requestSession = session;
+    if (!requestSession?.credential || button.disabled) return;
+    if (!navigator.onLine) return toast("Sambungkan internet untuk memvalidasi sesi outlet.","error");
+    button.disabled = true;
+    const text = button.textContent;
+    button.textContent = "Memvalidasi sesi…";
+    try {
+      await renewOutletSession(requestSession);
+      if (session === requestSession) field.retrySync();
+    } catch (error) {
+      if (session === requestSession) field.showAuthFailure(error);
+    } finally {
+      if (button.isConnected) { button.disabled = false; button.textContent = text; }
+    }
   }
 
   function demoState() {
@@ -531,7 +557,7 @@
     if (!session && button && !button.disabled && !outletWindow()?.paused && !outletWindowExpired()) resumeOutlet(button);
   }
 
-  async function resumeOutlet(button) {
+  async function resumeOutlet(button, interactive = false) {
     const credential = storedOutletCredential();
     if (!credential || button.disabled) return;
     const status = $("#outlet-status");
@@ -546,7 +572,8 @@
         status.textContent = "Sambungkan internet untuk melanjutkan sesi outlet yang tersimpan.";
         return;
       }
-      const cached = needsOnline ? null : await field.cachedProfile(credential.claimId).catch(() => null);
+      const cached = needsOnline || (interactive && navigator.onLine)
+        ? null : await field.cachedProfile(credential.claimId).catch(() => null);
       if (!needsResume()) return;
       if (cached) {
         await enterOutlet({token:"",profile:cached},credential);
@@ -560,14 +587,10 @@
       if (needsResume()) await enterOutlet(auth,credential);
     } catch (error) {
       if (!button.isConnected || !hasOutletCredential(credential)) return;
-      if (error.code === "SESSION_EXPIRED") {
-        removeOutletCredential(credential);
-        loginScreen(error.message);
-        return;
-      }
-      status.textContent = error.code === "NETWORK"
+      const failure = outletRecoveryError(error);
+      status.textContent = failure.code === "NETWORK"
         ? "Server belum merespons. Sesi tetap tersimpan. Coba lanjutkan kembali."
-        : error.message;
+        : failure.message + " · Ref " + credential.claimId.slice(0,8);
     } finally {
       if (button.isConnected) {
         button.disabled = false;
@@ -627,7 +650,7 @@
     showInstallBanner();
     stopOutletChoices();
     $("#login-form")?.addEventListener("submit", doLogin);
-    $("#outlet-resume")?.addEventListener("click",event => resumeOutlet(event.currentTarget));
+    $("#outlet-resume")?.addEventListener("click",event => resumeOutlet(event.currentTarget,true));
     const outletForm = $("#outlet-form");
     if (!outletForm || !CFG.apiUrl) return;
     outletForm.kp.addEventListener("change", () => loadAvailableOutlets(outletForm,true));
@@ -712,7 +735,7 @@
     if (session?.credential) {
       const credential = session.credential;
       const current = field.state();
-      if ((!field.storageReady() || field.pending() || (current && current.phase !== "CLOSED")) && !field.canAbandonClaim()) {
+      if (field.pending() || ((!field.storageReady() || (current && current.phase !== "CLOSED")) && !field.canAbandonClaim())) {
         setLocalRecord(OUTLET_WINDOW_KEY,{...outletWindow(credential),claimId:credential.claimId,paused:true});
         clearSession();
         loginScreen("Sesi dijeda di perangkat ini. Data check-in dan antrean tersimpan untuk dilanjutkan.");
@@ -2311,7 +2334,7 @@
 
   async function handleAction(button) {
     const action=button.dataset.action;
-    if(action==="field-login") return field.canAbandonClaim() ? logout() : clearSession();
+    if(action==="field-login") return recoverActiveOutlet(button);
     if(action==="logout") return logout();
     if(action==="checkout") return checkout();
     if (action === "refresh") {
