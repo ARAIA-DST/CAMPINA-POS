@@ -168,7 +168,9 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
         return await new Promise((resolve,reject) => {
           const tx = idb.transaction(tables, mode);
           const timeout = setTimeout(() => {
-            try { tx.abort(); } catch {}
+            try { tx.abort(); } catch {
+              // A completed transaction cannot be aborted. Its own handler settles the promise.
+            }
           }, 10000);
           let value, cause;
           tx.oncomplete = () => { clearTimeout(timeout); resolve(value); };
@@ -220,6 +222,56 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
         } catch (error) { fail(error); }
       };
     });
+  }
+
+  const resetArchiveKey = "outlet-reset-archives-v1";
+
+  async function listResetArchives() {
+    const record = await read("accounts",resetArchiveKey);
+    return (record?.entries || []).slice().sort((a,b) => b.savedAt-a.savedAt);
+  }
+
+  async function archiveOutlet(credential, savedWindow, details, drafts) {
+    if (localLoading || staging || preparingEvidence || galleryUpload) {
+      throw new Error("Tunggu aktivitas atau foto selesai disimpan, lalu reset kembali.");
+    }
+    return transact(["accounts"],"readwrite",(tx,setResult,fail) => {
+      const rows = tx.objectStore("accounts");
+      const request = rows.get(resetArchiveKey);
+      request.onsuccess = () => {
+        try {
+          const previous = request.result?.entries || [];
+          const entry = {credential,savedWindow,details,drafts,savedAt:Date.now()};
+          const index = previous.findIndex(item => item.credential.claimId === credential.claimId);
+          const entries = previous.slice();
+          if (index === -1) entries.push(entry);
+          else entries[index] = entry;
+          rows.put({id:resetArchiveKey,entries});
+          setResult(entry);
+        } catch (error) { fail(error); }
+      };
+    });
+  }
+
+  async function archivedOutletActivity(owner) {
+    const record = await read("accounts",owner);
+    const queue = record?.queue || [];
+    const drafts = record?.drafts || {};
+    const photoIds = new Set(Object.values(drafts).map(photo => photo.id));
+    for (const event of queue) {
+      for (const photo of Object.values(event.photos || {})) photoIds.add(photo.id);
+    }
+    const photos = (await Promise.all([...photoIds].map(id => read("photos",id))))
+      .filter(photo => photo?.owner === owner && photo.blob)
+      .map(photo => ({id:photo.id,label:photo.label}));
+    return {queue,drafts,photos};
+  }
+
+  async function archivedOutletPhoto(owner, id) {
+    const photo = await read("photos",id);
+    if (!photo?.blob || photo.owner !== owner) throw new Error("Foto tidak tersedia di perangkat ini.");
+    const image = await readDataUrl(photo.blob);
+    return {label:photo.label,dataUrl:image};
   }
 
   function cleanConfirmedPhotos(owner) {
@@ -298,7 +350,9 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       const record = await read("accounts",owner);
       const config = record?.state?.config || record?.stores[0]?.program?.config;
       if (config) return { userId:owner, name:String(config.spgName || "SPG"), role:"SPG", outletClaim:true };
-    } catch {} // Resume from the server when the local cache is unavailable.
+    } catch {
+      console.warn("Campina POS: cached outlet profile could not be read.");
+    }
     return null;
   }
 
@@ -308,6 +362,9 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       throw new Error("Antrean lokal tidak dapat diperiksa.");
     }
     const state = record?.state;
+    if (state && (typeof state.shiftId !== "string" || !Object.hasOwn(phases,state.phase))) {
+      throw new Error("Status sesi lokal tidak dapat diperiksa.");
+    }
     const store = state?.config || record?.stores?.[0]?.program?.config;
     return {
       name:store?.spgName,
@@ -315,7 +372,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       storeId:store?.storeId,
       startedAt:state?.startedAt,
       shiftId:state?.shiftId,
-      pendingSaleId:state?.pending?.saleOperationId,
+      phase:state?.phase,
       queued:record?.queue?.length || 0,
       drafts:Object.keys(record?.drafts || {}).length
     };
@@ -362,7 +419,9 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       cleanConfirmedPhotos(person.userId);
       chosenStore = String(account?.stores[0]?.storeId || "");
       if (account) { project(account); redraw(); }
-      navigator.storage?.persist?.().catch(() => {});
+      navigator.storage?.persist?.().catch(() => {
+        console.warn("Campina POS: persistent storage request failed.");
+      });
       if (account) {
         const held = await workerClock({ kind:"field-clock-get", owner:person.userId });
         if (mark !== generation) return;
@@ -549,7 +608,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       if (!login.disabled) login.textContent = claimExpired && !pending() ? "Pilih outlet kembali" : "Login kembali";
     }
     const localReset = document.getElementById("field-local-reset");
-    if (localReset) localReset.hidden = !outletUnavailable || running;
+    if (localReset) localReset.hidden = !profile?.outletClaim;
     const repair = document.getElementById("field-optional-photo");
     if (repair) {
       repair.hidden = running || !optionalPhotoRepair || optionalPhotoRepair.id !== head?.id;
@@ -854,9 +913,9 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     const preview = ref && previews.get(ref.id);
     const required = rules.requiredSlots(type,state()).includes(slot);
     return `<div class="photo-box field-photo">
-      ${preview ? `<img src="${preview}" alt="${e(label)}">` : ""}
+      ${preview ? `<img src="${e(preview)}" alt="${e(label)}">` : ""}
       <b>${e(label)}</b><small>${ref ? (ref.source === "gallery" ? "Foto galeri tersimpan di perangkat" : "Foto tersimpan di perangkat") : required ? "Foto wajib" : "Foto opsional"}</small>
-      <button type="button" class="btn btn-light btn-sm" data-field-camera="${type}" data-field-slot="${e(slot)}">${ref ? "Ambil ulang" : "Buka kamera"}</button>
+      <button type="button" class="btn btn-light btn-sm" data-field-camera="${e(type)}" data-field-slot="${e(slot)}">${ref ? "Ambil ulang" : "Buka kamera"}</button>
       ${galleryPicker(type,slot,label)}
     </div>`;
   }
@@ -1184,6 +1243,17 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     return (account?.products || []).map(p => ({ ...p, price:draft?.config.catalog[p.sku]?.price || 0 }));
   }
 
+  function saleFormError(payload) {
+    if (!payload.receiptNumber || !payload.receiptTime || !payload.note?.trim()) {
+      return "Lengkapi nomor nota, jam pembelian, dan catatan.";
+    }
+    if (payload.receiptNumber.length > 80 || /[\u0000-\u001f\u007f]/.test(payload.receiptNumber) ||
+      !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(payload.receiptTime) || payload.note.length > 500) {
+      return "Periksa nomor nota, jam pembelian (HH:mm), dan catatan (maks. 500 karakter).";
+    }
+    return "";
+  }
+
   async function commit(type, payload = {}) {
     if (staging || !profile || !account) return;
     if (galleryUpload) return notify("Tunggu foto galeri selesai diproses sebelum menyimpan aktivitas.","error");
@@ -1193,13 +1263,9 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       return;
     }
     if (type === "SALE" && state()?.config.workflowVersion) {
-      if (!payload.receiptNumber || !payload.receiptTime || !payload.note?.trim()) {
-        notify("Lengkapi nomor nota, jam pembelian, dan catatan.","error");
-        return;
-      }
-      if (payload.receiptNumber.length > 80 || /[\u0000-\u001f\u007f]/.test(payload.receiptNumber) ||
-          !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(payload.receiptTime) || payload.note.length > 500) {
-        notify("Periksa nomor nota, jam pembelian (HH:mm), dan catatan (maks. 500 karakter).","error");
+      const error = saleFormError(payload);
+      if (error) {
+        notify(error,"error");
         return;
       }
     }
@@ -1297,17 +1363,17 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       <small id="field-prepare-status" role="status"></small>
       ${button("Sinkronkan tanpa foto opsional",'id="field-optional-photo" data-field-optional-photo hidden')}
       ${button("Login kembali",'id="field-login" data-action="field-login" hidden')}
-      ${button("Periksa sesi lama",'id="field-local-reset" data-action="inspect-local-outlet" hidden')}
+      ${button("Reset sesi",'id="field-local-reset" data-action="inspect-local-outlet" hidden')}
       ${button("Ambil ulang selfie check-out",'id="field-checkout-retake" data-field-retake-checkout hidden')}
       ${galleryPicker("CHECKOUT","selfie","Selfie check-out",true)}</div>`;
   }
   function form(type, body, label) {
-    return `<form data-field-form="${type}">${body}<button class="btn btn-primary" type="submit">${e(label)}</button></form>`;
+    return `<form data-field-form="${e(type)}">${body}<button class="btn btn-primary" type="submit">${e(label)}</button></form>`;
   }
 
   function giftIcon(key) {
     if (!Object.prototype.hasOwnProperty.call(rules.gifts,key)) return "";
-    return `<img class="field-gift-icon" src="assets/gimmicks/${key}.webp" width="40" height="40" alt="" decoding="async">`;
+    return `<img class="field-gift-icon" src="assets/gimmicks/${e(key)}.webp" width="40" height="40" alt="" decoding="async">`;
   }
 
   function groupInputs(group, values, labels, showGiftIcons = group === "gimmick") {
@@ -1382,7 +1448,9 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
       const key = luckyDraftKey(id);
       if (value) localStorage.setItem(key,JSON.stringify(value));
       else localStorage.removeItem(key);
-    } catch {}
+    } catch {
+      console.warn("Campina POS: Lucky Dip draft write failed.");
+    }
   }
 
   function restoreLuckyDraft(id, count) {
@@ -1402,7 +1470,9 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
           }
         }
       }
-    } catch {}
+    } catch {
+      console.warn("Campina POS: Lucky Dip draft could not be read.");
+    }
   }
 
   function luckyTotal() {
@@ -1536,7 +1606,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     archivePhotos = new Map(records.map(photo => [photo.id,photo]));
     target.innerHTML = records.length ? records.map(photo =>
       `<div class="list-row"><span>${e(photo.label)} · ${new Date(photo.metadata.at).toLocaleTimeString("id-ID",{timeZone:"Asia/Jakarta"})} WIB</span>
-        ${button("Simpan foto",'data-field-save-photo="' + photo.id + '"')}</div>`).join("") : "<p>Belum ada foto pada tanggal ini.</p>";
+        ${button("Simpan foto",'data-field-save-photo="' + e(photo.id) + '"')}</div>`).join("") : "<p>Belum ada foto pada tanggal ini.</p>";
   }
 
   function salesSummary(current) {
@@ -1752,7 +1822,7 @@ function createCampinaField({ api, sessionReady, redraw, project, resetSale, not
     archive().catch(error => notify(error.message,"error"));
   }
 
-  return { clear,start,cachedProfile,inspectLocalOutlet,schedule,resume,retrySync,showAuthFailure,updateStatus,stopCamera,render,bind,photoField,sellingProducts,pending,canAbandonClaim:() => claimExpired,
+  return { clear,start,cachedProfile,inspectLocalOutlet,listResetArchives,archiveOutlet,archivedOutletActivity,archivedOutletPhoto,schedule,resume,retrySync,showAuthFailure,updateStatus,stopCamera,render,bind,photoField,sellingProducts,pending,canAbandonClaim:() => claimExpired,
     loadingLocal:() => localLoading, storageReady:() => Boolean(account),
     sale:(items,receipt) => commit("SALE",{ items, ...receipt, ...(account?.luckyOneToOne ? {luckyOneToOne:true} : {}) }), available:sku => state()?.stock?.selling[sku] || 0,
     active:() => Boolean(profile), state };

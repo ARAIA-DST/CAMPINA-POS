@@ -83,7 +83,10 @@
   const tablePages = new Map();
   let installPrompt = null;
   let outletExpiryTimer;
+  let outletRolloverTimer;
   let releasingOutlet = false;
+  let outletResetBusy = false;
+  let checkingOutletReset = false;
   let restoredCartScope = "";
   let saleDraftItems = [];
   let posCategory = "";
@@ -154,7 +157,9 @@
     try {
       if (value === null) localStorage.removeItem(key);
       else localStorage.setItem(key, JSON.stringify(value));
-    } catch {}
+    } catch {
+      console.warn("Campina POS: local storage write failed.");
+    }
   }
 
   function outletWindow(credential = storedOutletCredential()) {
@@ -167,6 +172,7 @@
   }
 
   function expireOutletWindow() {
+    if (!DESK_ENTRY && resetOutletIfDue()) return true;
     if (!session?.credential || !outletWindowExpired(outletWindow(session.credential))) return false;
     clearSession();
     loginScreen("Sesi 12 jam berakhir. Lanjutkan sesi outlet untuk memulihkan check-in dan antrean yang tersimpan.");
@@ -231,10 +237,13 @@
     try {
       if (value) sessionStorage.setItem(SESSION_KEY, JSON.stringify(value));
       else sessionStorage.removeItem(SESSION_KEY);
-    } catch {}
+    } catch {
+      console.warn("Campina POS: session storage write failed.");
+    }
     clearTimeout(outletExpiryTimer);
     const saved = value?.credential && outletWindow(value.credential);
     if (saved) outletExpiryTimer = setTimeout(expireOutletWindow, Math.max(0, saved.startedAt + OUTLET_WINDOW_MS - Date.now()));
+    armOutletRollover();
   }
   function allowedView(key) {
     if (!session || usesField()) return "home";
@@ -314,18 +323,16 @@
     root.appendChild(node);
     setTimeout(() => node.remove(), 3600);
   }
-  async function api(action, payload = {}, auth = true, retrySession = true) {
-    if (!CFG.apiUrl) throw new Error("URL Google Apps Script belum diatur di config.js.");
-    const requestSession = session;
-    if (auth && requestSession?.credential && !requestSession.token) await renewOutletSession(requestSession);
-    const body = { action, ...payload };
-    if (auth && requestSession?.token) body.token = requestSession.token;
+  function gasTimeoutMs(action) {
+    if (action.startsWith("field") || action.startsWith("outlet")) return 30000;
+    if (action === "teamPhotoUpload") return 300000;
+    if (["exportNataru","reportNataru","teamDaily"].includes(action)) return 120000;
+    return 40000;
+  }
+
+  async function postGasRequest(body, timeout) {
     const controller = new AbortController();
-    const fieldRequest = action.startsWith("field") || action.startsWith("outlet");
-    const timeout = fieldRequest ? 30000 : action === "teamPhotoUpload" ? 300000 :
-      ["exportNataru","reportNataru","teamDaily"].includes(action) ? 120000 : 40000;
     const timer = setTimeout(() => controller.abort(), timeout);
-    let result;
     try {
       const response = await fetch(CFG.apiUrl, {
         method:"POST",
@@ -336,8 +343,9 @@
         signal:controller.signal
       });
       if (!response.ok) throw new Error("HTTP " + response.status);
-      result = await response.json();
+      const result = await response.json();
       if (typeof result?.ok !== "boolean") throw new Error("Respons server tidak valid.");
+      return result;
     } catch {
       const error = new Error("Server belum dapat dihubungi. Periksa koneksi lalu coba kembali.");
       error.code = "NETWORK";
@@ -345,6 +353,15 @@
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async function api(action, payload = {}, auth = true, retrySession = true) {
+    if (!CFG.apiUrl) throw new Error("URL Google Apps Script belum diatur di config.js.");
+    const requestSession = session;
+    if (auth && requestSession?.credential && !requestSession.token) await renewOutletSession(requestSession);
+    const body = { action, ...payload };
+    if (auth && requestSession?.token) body.token = requestSession.token;
+    const result = await postGasRequest(body, gasTimeoutMs(action));
     if (auth && session !== requestSession) {
       const error = new Error("Sesi telah berganti.");
       error.code = "SESSION_CHANGED";
@@ -355,6 +372,9 @@
       error.code = result.code || "REQUEST_FAILED";
       error.photoSlot = result.photoSlot;
       error.photoOptional = result.photoOptional === true;
+      if (auth && error.code === "OUTLET_DAY_ROLLED" && requestSession?.credential) {
+        void finishExpiredOutlet(requestSession.credential);
+      }
       if (auth && retrySession && requestSession?.credential &&
           (error.code === "SESSION_EXPIRED" || error.code === "OUTLET_EXPIRED")) {
         if (requestSession.token === body.token) await renewOutletSession(requestSession);
@@ -371,7 +391,7 @@
   function renewOutletSession(requestSession) {
     let renewal = outletRenewals.get(requestSession);
     if (!renewal) {
-      renewal = api("outletResume",requestSession.credential,false).then(({token,profile}) => {
+      renewal = api("outletResume",requestSession.credential,false).then(({token,profile,rolloverAt,rolloverPolicy}) => {
         if (session !== requestSession || !hasOutletCredential(requestSession.credential)) {
           throw Object.assign(new Error("Sesi telah berganti."),{code:"SESSION_CHANGED"});
         }
@@ -380,8 +400,12 @@
         }
         requestSession.token = token;
         requestSession.profile = profile;
+        rememberOutletDeadline(requestSession.credential,rolloverAt,rolloverPolicy);
         saveSession(requestSession);
-      }).catch(error => { throw outletRecoveryError(error); })
+      }).catch(error => {
+        if (error.code === "OUTLET_DAY_ROLLED") void finishExpiredOutlet(requestSession.credential);
+        throw outletRecoveryError(error);
+      })
         .finally(() => outletRenewals.delete(requestSession));
       outletRenewals.set(requestSession,renewal);
     }
@@ -415,7 +439,10 @@
 
   function demoState() {
     const raw = localStorage.getItem("campina_pos_demo_state");
-    if (raw) { try { return JSON.parse(raw); } catch {} }
+    if (raw) {
+      try { return JSON.parse(raw); }
+      catch { console.warn("Campina POS: demo state could not be read."); }
+    }
     const initial = {
       sales:[{
         saleId:"DEMO-0001", createdAt:new Date(Date.now()-3600*1000).toISOString(), username:"spg00123", spgName:"Nadia Putri", storeId:"ST-001", storeName:"AEON BSD Serpong", tlCode:"TL 1", totalQty:18, totalAmount:0, status:"PENDING_TL", receiptDataUrl:"", itemSummary:"CMP-001 × 10 · CMP-002 × 8"
@@ -522,6 +549,10 @@
       if (form.isConnected && hasOutletCredential(credential)) await enterOutlet(auth, credential);
     } catch (error) {
       if (!form.isConnected) return;
+      if (credential && error.code === "OUTLET_DAY_ROLLED") {
+        await finishExpiredOutlet(credential);
+        return;
+      }
       if (credential && ["OUTLET_TAKEN","REQUEST_FAILED","OUTLET_EXPIRED","FIELD_PHOTO_LOCATION"].includes(error.code)) removeOutletCredential(credential);
       if (storedOutletCredential()) {
         loginScreen(error.message);
@@ -542,9 +573,11 @@
     stopOutletChoices();
     let saved = outletWindow(credential);
     if (!saved || saved.paused || outletWindowExpired(saved)) {
-      saved = { ...saved, claimId:credential.claimId, startedAt:Date.now(), paused:false };
+      const now = Date.now();
+      saved = { ...saved, claimId:credential.claimId, openedAt:saved?.openedAt ?? saved?.startedAt ?? now, startedAt:now, paused:false };
       setLocalRecord(OUTLET_WINDOW_KEY,saved);
     }
+    rememberOutletDeadline(credential,auth.rolloverAt,auth.rolloverPolicy);
     saveSession({token:auth.token, profile:auth.profile, credential, loggedInAt:new Date(saved.startedAt).toISOString()});
     view = "home";
     setHistory("pushState");
@@ -553,13 +586,14 @@
   }
 
   function restoreOutlet() {
+    if (resetOutletIfDue()) return;
     const button = $("#outlet-resume");
     if (!session && button && !button.disabled && !outletWindow()?.paused && !outletWindowExpired()) resumeOutlet(button);
   }
 
   async function resumeOutlet(button, interactive = false) {
     const credential = storedOutletCredential();
-    if (!credential || button.disabled) return;
+    if (!credential || button.disabled || resetOutletIfDue(credential)) return;
     const status = $("#outlet-status");
     button.disabled = true;
     button.textContent = "Memulihkan sesi…";
@@ -588,8 +622,10 @@
     } catch (error) {
       if (!button.isConnected || !hasOutletCredential(credential)) return;
       const failure = outletRecoveryError(error);
-      const inspect = $("#outlet-inspect");
-      if (inspect) inspect.hidden = failure.code !== "OUTLET_AUTH_UNAVAILABLE";
+      if (error.code === "OUTLET_DAY_ROLLED") {
+        await finishExpiredOutlet(credential);
+        return;
+      }
       status.textContent = failure.code === "NETWORK"
         ? "Server belum merespons. Sesi tetap tersimpan. Coba lanjutkan kembali."
         : failure.message + " · Ref " + credential.claimId.slice(0,8);
@@ -601,23 +637,70 @@
     }
   }
 
+  function nextOutletMorning(start) {
+    const hour = 3600000, day = 24 * hour;
+    return (Math.floor((start + hour) / day) + 1) * day - hour;
+  }
+
+  function outletRolloverDeadline(saved) {
+    if (saved?.rolloverPolicy === "WIB_0600" && Number.isFinite(saved.rolloverAt)) return saved.rolloverAt;
+    const start = saved?.openedAt ?? saved?.startedAt;
+    const localDeadline = Number.isFinite(start) ? nextOutletMorning(start) : Infinity;
+    return Math.min(Number.isFinite(saved?.rolloverAt) ? saved.rolloverAt : Infinity,localDeadline);
+  }
+
+  function resetOutletIfDue(credential = storedOutletCredential()) {
+    if (!credential || (session && session.credential?.claimId !== credential.claimId)) return false;
+    if (Date.now() < outletRolloverDeadline(outletWindow(credential))) return false;
+    void finishExpiredOutlet(credential);
+    return true;
+  }
+
+  function armOutletRollover() {
+    clearTimeout(outletRolloverTimer);
+    if (DESK_ENTRY) return;
+    const credential = storedOutletCredential();
+    const remaining = outletRolloverDeadline(outletWindow(credential)) - Date.now();
+    if (credential && Number.isFinite(remaining) && remaining > 0) {
+      outletRolloverTimer = setTimeout(() => resetOutletIfDue(credential),remaining);
+    }
+  }
+
+  function rememberOutletDeadline(credential, rolloverAt, rolloverPolicy) {
+    const saved = outletWindow(credential);
+    if (saved && Number.isFinite(rolloverAt) &&
+        (saved.rolloverAt !== rolloverAt || saved.rolloverPolicy !== rolloverPolicy)) {
+      setLocalRecord(OUTLET_WINDOW_KEY,{...saved,rolloverAt,rolloverPolicy});
+      armOutletRollover();
+    }
+  }
+
   async function localOutletSummary(credential) {
     const snapshot = await field.inspectLocalOutlet(credential.claimId);
     const cached = outletWindow(credential)?.checkIn;
     const shiftId = snapshot.shiftId || cached?.id;
-    // Text drafts live beside the IndexedDB queue and photo drafts.
-    let otherDraft = false;
+    const textDrafts = {};
     if (shiftId) {
-      const cart = JSON.parse(localStorage.getItem("campina_field_cart/" + shiftId) || "null");
-      otherDraft = Boolean(cart?.items?.length || cart?.note || cart?.number || cart?.time);
+      const cart = localStorage.getItem("campina_field_cart/" + shiftId);
+      if (cart) textDrafts.POS = cart;
     }
-    if (snapshot.pendingSaleId) {
-      const lucky = JSON.parse(localStorage.getItem("campina_lucky/" + credential.claimId + "/" + snapshot.pendingSaleId) || "null");
-      otherDraft ||= Array.isArray(lucky) ? lucky.some(Boolean) :
-        Object.values(lucky?.counts || {}).some(qty => qty > 0);
+    const luckyPrefix = "campina_lucky/" + credential.claimId + "/";
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(luckyPrefix)) textDrafts["Lucky Dip " + key.slice(luckyPrefix.length)] = localStorage.getItem(key);
     }
-    return {...snapshot,outlet:snapshot.outlet || cached?.outlet,otherDraft,
-      canReset:!snapshot.queued && !snapshot.drafts && !otherDraft};
+    if (session?.credential?.claimId === credential.claimId) {
+      if (saleDraftItems.length || saleNote || saleReceiptNumber || saleReceiptTime || pendingSale) {
+        textDrafts["POS di layar"] = JSON.stringify({items:saleDraftItems,note:saleNote,
+          number:saleReceiptNumber,time:saleReceiptTime,pendingSale},archiveSafeValue);
+      }
+    }
+    return {details:{...snapshot,shiftId,outlet:snapshot.outlet || cached?.outlet,
+      phase:snapshot.phase || cached?.phase},textDrafts};
+  }
+
+  function archiveSafeValue(key, value) {
+    return ["clock","proof","token","deviceSecret","photoUploads"].includes(key) ? undefined : value;
   }
 
   async function inspectOldOutlet(button) {
@@ -625,57 +708,239 @@
     if (!credential || button.disabled) return;
     button.disabled = true;
     try {
-      const summary = await localOutletSummary(credential);
+      const {details,textDrafts} = await localOutletSummary(credential);
       if (!button.isConnected || !hasOutletCredential(credential)) return;
-      const date = Number.isFinite(summary.startedAt) ? new Intl.DateTimeFormat("id-ID",{
-        timeZone:"Asia/Jakarta",dateStyle:"medium"
-      }).format(new Date(summary.startedAt)) : "";
-      showModal(`<h2>Sesi Outlet tersimpan</h2>
-        <p>${esc([summary.name,summary.storeId,summary.outlet,date].filter(Boolean).join(" · ") || "Nama dan outlet tidak tersedia di browser ini.")}</p>
-        <p>${summary.queued} aktivitas antre · ${summary.drafts} draft foto${summary.otherDraft ? " · Draft POS atau Lucky Dip tersimpan" : ""}</p>
-        <p>Ref ${esc(credential.claimId.slice(0,8))}</p>
-        <p>${summary.canReset ? "Reset melepas sesi lama dari browser agar SPG bisa memilih outlet kembali." :
-          "Masih ada data lokal. Kirim screenshot ini ke Admin agar antrean atau draft bisa diperiksa sebelum reset."}</p>
+      showModal(`<h2>Reset Sesi Outlet</h2>
+        <p>${esc([details.name,details.storeId,details.outlet].filter(Boolean).join(" · "))} · Ref ${esc(credential.claimId.slice(0,8))}</p>
+        <p>${details.queued} aktivitas antre · ${details.drafts} draft foto · ${Object.keys(textDrafts).length} draft teks</p>
+        <p>Data tetap tersedia di Arsip Sesi pada browser ini. Jika shift masih aktif, gunakan Lanjutkan dari arsip untuk menyinkronkan sebelum batas sesi.</p>
         <p id="local-reset-status" role="status"></p>
         <div class="modal-actions"><button type="button" data-modal-close class="btn btn-light">Tutup</button>
-          ${summary.canReset ? '<button type="button" id="confirm-outlet-reset" class="btn btn-primary">Reset sesi di perangkat ini</button>' : ""}
-        </div>`);
+          <button type="button" id="confirm-outlet-reset" class="btn btn-primary">Reset sesi</button></div>`);
       $("#confirm-outlet-reset",modalRoot)?.addEventListener("click",event => resetOldOutlet(credential,event.currentTarget));
     } catch {
-      toast("Data lokal belum bisa dibaca. Pertahankan sesi dan coba lagi.","error");
+      toast("Data lokal belum bisa dibaca. Coba lagi sebelum melepas sesi ini.","error");
     } finally {
       if (button.isConnected) button.disabled = false;
     }
   }
 
-  async function resetOldOutlet(credential, button) {
-    const status = $("#local-reset-status",modalRoot);
-    if (!navigator.onLine) { status.textContent = "Sambungkan internet untuk memvalidasi sesi sebelum reset."; return; }
-    button.disabled = true;
-    status.textContent = "Memeriksa sesi dan antrean…";
+  async function archiveAndDetachOutlet(credential, reason) {
+    if (outletResetBusy || releasingOutlet) return false;
+    outletResetBusy = true;
     try {
-      try {
-        await api("outletResume",credential,false);
-        status.textContent = "Server masih mengenali sesi. Tutup panel dan lanjutkan sesi.";
-        return;
-      } catch (error) {
-        if (outletRecoveryError(error).code !== "OUTLET_AUTH_UNAVAILABLE") throw error;
-      }
-      if (!button.isConnected || !hasOutletCredential(credential)) return;
-      if (!(await localOutletSummary(credential)).canReset) {
-        status.textContent = "Ada antrean atau draft lokal. Reset ditahan.";
-        return;
-      }
-      if (!button.isConnected || !hasOutletCredential(credential)) return;
+      const savedWindow = outletWindow(credential);
+      const {details,textDrafts} = await localOutletSummary(credential);
+      if (!hasOutletCredential(credential) || (session && session.credential?.claimId !== credential.claimId)) return false;
+      await field.archiveOutlet(credential,savedWindow,{...details,reason},textDrafts);
+      if (!hasOutletCredential(credential) || (session && session.credential?.claimId !== credential.claimId)) return false;
       removeOutletCredential(credential);
       setLocalRecord(OUTLET_WINDOW_KEY,null);
       clearSession();
-      toast("Sesi lokal direset. Pilih outlet untuk memulai sesi baru.","success");
-    } catch {
-      status.textContent = "Validasi belum berhasil. Sesi lokal masih tersimpan; coba lagi saat koneksi stabil.";
+      toast(reason === "morning" ? "Sesi sebelumnya berakhir pukul 06.00 WIB. Data tersedia di Arsip Sesi."
+        : "Sesi direset. Data lama tersedia di Arsip Sesi.","success");
+      return true;
+    } finally {
+      outletResetBusy = false;
+    }
+  }
+
+  async function resetOldOutlet(credential, button) {
+    const status = $("#local-reset-status",modalRoot);
+    if (outletResetBusy || releasingOutlet) {
+      status.textContent = "Pemulihan sesi sedang diproses. Coba lagi sebentar.";
+      return;
+    }
+    button.disabled = true;
+    status.textContent = "Menyimpan sesi ke arsip perangkat…";
+    try {
+      await archiveAndDetachOutlet(credential,"manual");
+    } catch (error) {
+      if (status.isConnected) status.textContent = error.message || "Arsip belum tersimpan. Coba lagi.";
     } finally {
       if (button.isConnected) button.disabled = false;
     }
+  }
+
+  async function finishExpiredOutlet(credential) {
+    if (modalRoot) return;
+    try {
+      if (hasOutletCredential(credential)) await archiveAndDetachOutlet(credential,"morning");
+    } catch {
+      const status = $("#outlet-status");
+      if (status) status.textContent = "Sesi berakhir. Gunakan Reset sesi ketika penyimpanan perangkat siap.";
+      console.warn("Campina POS: arsip pergantian hari belum tersimpan.");
+    }
+  }
+
+  async function checkRequestedOutletReset(checkActiveSession = false) {
+    if (DESK_ENTRY || !CFG.apiUrl || document.hidden || outletResetBusy || modalRoot) return;
+    const credential = storedOutletCredential();
+    if (!credential || (session && session.credential?.claimId !== credential.claimId)) return;
+    const saved = outletWindow(credential);
+    if (Date.now() >= outletRolloverDeadline(saved)) {
+      await finishExpiredOutlet(credential);
+      return;
+    }
+    const phase = field.state()?.phase || saved?.checkIn?.phase;
+    if (saved?.skipAdminReset || !navigator.onLine || checkingOutletReset ||
+        (!checkActiveSession && phase && phase !== "CLOSED")) return;
+    checkingOutletReset = true;
+    try {
+      const result = await api("outletResetStatus",credential,false);
+      if (Number.isFinite(result.rolloverAt)) rememberOutletDeadline(credential,result.rolloverAt,result.rolloverPolicy);
+      if (modalRoot || !hasOutletCredential(credential)) return;
+      if (result.expired) await archiveAndDetachOutlet(credential,"morning");
+      else if (result.requested && result.shiftId && (!saved?.checkIn?.id || saved.checkIn.id === result.shiftId)) {
+        await archiveAndDetachOutlet(credential,"admin");
+      }
+    } catch (error) {
+      if (!["NETWORK","SESSION_EXPIRED"].includes(error.code)) console.warn("Campina POS: pemeriksaan reset sesi tertahan.");
+    } finally {
+      checkingOutletReset = false;
+    }
+  }
+
+  async function showArchivedOutlets() {
+    const archives = await field.listResetArchives();
+    showModal(`<h2>Arsip Sesi</h2><p>Data sesi lama tersimpan di browser ini.</p>
+      <div class="list" id="outlet-archive-list">${archives.map((entry,index) => `<div class="list-row">
+        <div class="list-info"><b>${esc(entry.details.name || entry.details.outlet || "Sesi outlet")}</b>
+        <small>${esc(entry.details.outlet || entry.details.storeId || "")} · Ref ${esc(entry.credential.claimId.slice(0,8))}</small>
+        <small>${esc(new Intl.DateTimeFormat("id-ID",{timeZone:"Asia/Jakarta",dateStyle:"medium",timeStyle:"short"})
+          .format(new Date(entry.savedAt)))} WIB</small></div>
+        <button type="button" class="btn btn-light btn-sm" data-archive-index="${index}">Buka arsip</button>
+      </div>`).join("") || "<p>Belum ada sesi tersimpan.</p>"}</div>
+      <p id="archive-status" role="status"></p>
+      <div class="modal-actions"><button type="button" data-modal-close class="btn btn-light">Tutup</button></div>`);
+    const list = $("#outlet-archive-list",modalRoot);
+    const status = $("#archive-status",modalRoot);
+    list.addEventListener("click",async event => {
+      const button = event.target.closest("[data-archive-index]");
+      const entry = button && archives[Number(button.dataset.archiveIndex)];
+      if (!entry) return;
+      button.disabled = true;
+      try { await showArchivedOutlet(entry,button); }
+      catch { if (status.isConnected) status.textContent = "Arsip belum bisa dibaca. Coba lagi."; }
+      finally { button.disabled = false; }
+    });
+  }
+
+  async function showArchivedOutlet(entry, button) {
+    const {credential,details,drafts} = entry;
+    const saved = await field.archivedOutletActivity(credential.claimId);
+    if (!button.isConnected) return;
+    const display = value => esc(JSON.stringify(value,archiveSafeValue,2) ?? "");
+    showModal(`<h2>Data sesi tersimpan</h2>
+      <p>${esc(details.outlet || details.storeId || "Outlet")} · Ref ${esc(credential.claimId.slice(0,8))}</p>
+      <p>${saved.queue.length} aktivitas antre · ${Object.keys(saved.drafts).length} draft foto · ${Object.keys(drafts).length} draft teks</p>
+      ${saved.queue.map(item => `<details><summary>${esc(item.type)} · Ref ${esc(item.id)}</summary>
+        <pre class="field-report">${display(item.payload)}</pre></details>`).join("")}
+      ${Object.entries(drafts).map(([name,value]) => `<details><summary>${esc(name)}</summary>
+        <pre class="field-report">${esc(value)}</pre></details>`).join("")}
+      <div id="archived-photo-list">${saved.photos.map((photo,index) =>
+        `<button type="button" class="btn btn-light btn-sm" data-archive-photo="${index}">${esc(photo.label || "Bukti foto")}</button>`).join("")}</div>
+      <div id="archived-photo-preview"></div>
+      <p id="archive-status" role="status"></p>
+      <div class="modal-actions"><button type="button" data-modal-close class="btn btn-light">Tutup</button>
+        ${!storedOutletCredential() && !session ?
+          '<button type="button" id="resume-archive" class="btn btn-primary">Lanjutkan sesi</button>' : ""}</div>`);
+    const status = $("#archive-status",modalRoot);
+    const preview = $("#archived-photo-preview",modalRoot);
+    $("#archived-photo-list",modalRoot).addEventListener("click",async event => {
+      const index = event.target.closest("[data-archive-photo]")?.dataset.archivePhoto;
+      const photo = index !== undefined && saved.photos[Number(index)];
+      if (!photo) return;
+      try {
+        const image = await field.archivedOutletPhoto(credential.claimId,photo.id);
+        if (!preview.isConnected || !isEvidenceDataUrl(image.dataUrl)) return;
+        const element = document.createElement("img");
+        element.className = "team-photo-image";
+        element.alt = image.label || "Bukti foto";
+        element.src = image.dataUrl;
+        preview.replaceChildren(element);
+      } catch (error) {
+        if (status.isConnected) status.textContent = error.message || "Foto belum bisa dibuka.";
+      }
+    });
+    $("#resume-archive",modalRoot)?.addEventListener("click",async event => {
+      const resume = event.currentTarget;
+      if (resume.disabled || storedOutletCredential() || session) return;
+      resume.disabled = true;
+      try {
+        const auth = await api("outletResume",credential,false);
+        if (!resume.isConnected || storedOutletCredential() || session) return;
+        setLocalRecord(outletCredentialKey,credential);
+        if (!hasOutletCredential(credential)) throw new Error("Sesi belum bisa disimpan di browser.");
+        setLocalRecord(OUTLET_WINDOW_KEY,{...entry.savedWindow,claimId:credential.claimId,skipAdminReset:true,paused:true});
+        hideModal();
+        await enterOutlet(auth,credential);
+      } catch (error) {
+        if (status.isConnected) status.textContent = error.code === "SESSION_EXPIRED" || error.code === "OUTLET_DAY_ROLLED"
+          ? "Sesi ini sudah berakhir. Data antrean, draft dan foto tetap bisa dilihat di arsip."
+          : error.message || "Sesi belum bisa dilanjutkan.";
+      } finally {
+        resume.disabled = false;
+      }
+    });
+  }
+
+  function showAdminOutletReset() {
+    if (!["ADMIN","SUPERADMIN"].includes(session?.profile.role) || isDemo()) return;
+    showModal(`<h2>Reset Sesi SPG</h2>
+      <p>Cari sesi yang sudah check-out. Perangkat SPG menyimpan sesi ke arsip sebelum menjalankan reset saat online.</p>
+      <form id="admin-outlet-reset-search">
+        <label class="field">Nama SPG, outlet, atau Ref
+          <input name="query" type="search" required minlength="3" maxlength="100" autocomplete="off">
+        </label>
+        <button type="submit" class="btn btn-primary">Cari sesi</button>
+      </form>
+      <p id="admin-outlet-reset-status" role="status"></p>
+      <div id="admin-outlet-reset-results" class="list"></div>
+      <div class="modal-actions"><button type="button" data-modal-close class="btn btn-light">Tutup</button></div>`);
+    const form = $("#admin-outlet-reset-search",modalRoot);
+    const status = $("#admin-outlet-reset-status",modalRoot);
+    const results = $("#admin-outlet-reset-results",modalRoot);
+    let matches = [];
+    form.addEventListener("submit",async event => {
+      event.preventDefault();
+      const submit = $("button[type=submit]",form);
+      submit.disabled = true;
+      status.textContent = "Mencari sesi yang sudah check-out…";
+      results.replaceChildren();
+      try {
+        const response = await api("adminOutletResetList",{query:new FormData(form).get("query")});
+        if (!form.isConnected) return;
+        matches = response.sessions;
+        const date = new Intl.DateTimeFormat("id-ID",{timeZone:"Asia/Jakarta",dateStyle:"medium",timeStyle:"short"});
+        results.innerHTML = matches.map((row,index) => `<div class="list-row">
+          <div class="list-info"><b>${esc(row.name)}</b><small>${esc(row.storeId)} · ${esc(row.outlet)}</small>
+            <small>Check-out ${esc(date.format(new Date(row.checkOutAt)))} WIB · Ref ${esc(row.claimId.slice(0,8))}</small></div>
+          <button type="button" class="btn btn-light btn-sm" data-request-reset="${index}" ${row.requested ? "disabled" : ""}>
+            ${row.requested ? "Dijadwalkan" : "Jadwalkan reset"}
+          </button></div>`).join("");
+        status.textContent = matches.length ? "" : "Tidak ada sesi dengan check-out terkonfirmasi untuk pencarian ini.";
+      } catch (error) {
+        if (status.isConnected) status.textContent = error.message || "Pencarian sesi gagal.";
+      } finally {
+        submit.disabled = false;
+      }
+    });
+    results.addEventListener("click",async event => {
+      const button = event.target.closest("[data-request-reset]");
+      const row = button && matches[Number(button.dataset.requestReset)];
+      if (!row || button.disabled) return;
+      button.disabled = true;
+      try {
+        const response = await api("adminRequestOutletReset",{claimId:row.claimId,shiftId:row.shiftId});
+        if (response.requested !== true) throw new Error("Server belum mengonfirmasi permintaan reset.");
+        button.textContent = "Dijadwalkan";
+        if (status.isConnected) status.textContent = "Reset dijadwalkan untuk " + row.name + " · " + row.storeId + ".";
+      } catch (error) {
+        if (status.isConnected) status.textContent = error.message || "Permintaan reset gagal.";
+        button.disabled = false;
+      }
+    });
   }
 
   function outletLoginForm(message) {
@@ -684,7 +949,7 @@
       return `<div class="login-form"><h2>Lanjutkan Sesi Outlet</h2>
         <p id="outlet-status" role="status">${esc(status)}</p>
         <button type="button" class="btn btn-primary btn-block" id="outlet-resume">Lanjutkan sesi</button>
-        <button type="button" class="btn btn-light btn-block" id="outlet-inspect" hidden>Periksa sesi lama</button></div>`;
+        <button type="button" class="btn btn-light btn-block" id="outlet-inspect">Reset sesi</button></div>`;
     }
     return `<form class="login-form" id="outlet-form">
       <h2>Mulai Sesi Outlet</h2>
@@ -724,6 +989,7 @@
             ${!connected && isDemo() ? `<div class="demo-note"><b>Mode demo / preview</b><br>Username: <code>tl000123</code> · <code>client001</code> · <code>admin123</code><br>Password semua akun: <code>Campina2026</code></div>` : ""}
             ${!connected && !isDemo() ? `<div class="demo-note">Aplikasi belum terhubung. Isi <code>apiUrl</code> di <code>config.js</code> dengan URL Apps Script Web App.</div>` : ""}
           </form>`}
+          ${!DESK_ENTRY ? '<button type="button" id="outlet-archives" class="btn btn-light btn-block" hidden>Arsip Sesi</button>' : ""}
           <p class="login-route"><a href="${DESK_ENTRY ? "./" : "LogIn/"}">${DESK_ENTRY ? "Akses SPG" : "Akses Client, TL, dan Admin"}</a></p>
         </section>
       </main>`;
@@ -732,6 +998,12 @@
     $("#login-form")?.addEventListener("submit", doLogin);
     $("#outlet-resume")?.addEventListener("click",event => resumeOutlet(event.currentTarget,true));
     $("#outlet-inspect")?.addEventListener("click",event => inspectOldOutlet(event.currentTarget));
+    const archives = $("#outlet-archives");
+    if (archives) {
+      field.listResetArchives().then(items => { if (archives.isConnected) archives.hidden = !items.length; })
+        .catch(() => console.warn("Campina POS: daftar arsip sesi belum bisa dibaca."));
+      archives.addEventListener("click",() => showArchivedOutlets().catch(() => toast("Arsip sesi belum bisa dibuka.","error")));
+    }
     const outletForm = $("#outlet-form");
     if (!outletForm || !CFG.apiUrl) return;
     outletForm.kp.addEventListener("change", () => loadAvailableOutlets(outletForm,true));
@@ -812,6 +1084,7 @@
   }
 
   async function logout() {
+    if (outletResetBusy) return toast("Tunggu sampai pemeriksaan reset selesai.","error");
     if (field.loadingLocal()) return toast("Tunggu sampai data sesi outlet selesai dimuat.","error");
     if (session?.credential) {
       const credential = session.credential;
@@ -837,7 +1110,9 @@
       if (usesField() && (field.pending() || (field.state() && field.state().phase !== "CLOSED"))) {
         return toast("Selesaikan check-out dan sinkronisasi sebelum keluar.","error");
       }
-      if (!isDemo() && session?.token) api("logout").catch(() => {});
+      if (!isDemo() && session?.token) {
+        api("logout").catch(() => console.warn("Campina POS: server logout failed."));
+      }
     }
     clearSession();
   }
@@ -1013,6 +1288,8 @@
         <div class="context-bar"><span>${esc(CFG.eventName || "Nataru 2026")} <span class="context-divider">/</span> <span id="workspace-role">${fieldLocked ? "Check-in" : esc(ROLE_LABEL[profile.role] || profile.role)}</span></span><div class="live-pill" role="status"><span class="live-dot" aria-hidden="true"></span><span id="sync-label">${syncLabel()}</span></div></div>
         ${isDemo() ? `<div class="offline-banner"><strong>DEMO MODE</strong> — data tersimpan lokal di browser ini dan tidak dikirim ke Google Sheets / Drive. Hubungkan Apps Script dan matikan demoMode sebelum operasional.</div>` : ""}
         <div class="offline-banner" id="connection-banner" ${navigator.onLine ? "hidden" : ""}>${usesField() ? "Offline · aktivitas disimpan di perangkat dan disinkronkan saat jaringan kembali." : "Koneksi terputus. Periksa jaringan sebelum mengirim transaksi."}</div>
+        ${["ADMIN","SUPERADMIN"].includes(profile.role) && !isDemo() ?
+          '<button type="button" class="btn btn-light btn-sm" data-action="admin-outlet-reset">Reset Sesi SPG</button>' : ""}
         <div id="view-root">${content}</div>
         <div class="footer-note">Sinkronisasi terakhir <span id="last-sync">${lastRefresh ? lastRefresh.toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}) : "—"}</span></div>
       </main>
@@ -1106,7 +1383,7 @@
       <div class="card bento-card checkin-body">
         <div class="field"><label for="checkin-store">${isTL ? "PILIH OUTLET KUNJUNGAN" : "OUTLET PENUGASAN"}</label><select id="checkin-store" ${checkingIn ? "disabled" : ""}>${options || `<option value="">Tidak ada outlet yang ditugaskan</option>`}</select><small>${isTL ? "TL dapat memilih outlet di dalam cluster yang menjadi tanggung jawabnya." : "Outlet diambil dari daftar penugasan pada master data."}</small></div>
         <div class="bento bento-2 section-grid">
-          <div class="photo-box" id="selfie-preview">${selfieDataUrl ? `<img src="${selfieDataUrl}" alt="Selfie check-in"><b>Selfie siap dikirim</b><small>Foto sudah dikompresi.</small>` : `<div class="photo-ico">${glyph("camera")}</div><b>Selfie check-in</b><small>Gunakan kamera depan perangkat.</small>`}<label class="btn btn-light btn-sm">${selfieDataUrl ? "Ganti foto" : "Ambil selfie"}<input id="selfie-file" type="file" accept="image/*" capture="user" hidden></label><label class="btn btn-light btn-sm">Unggah dari galeri<input id="selfie-gallery" type="file" accept="image/*" hidden></label></div>
+          <div class="photo-box" id="selfie-preview">${selfieDataUrl ? `<img src="${esc(selfieDataUrl)}" alt="Selfie check-in"><b>Selfie siap dikirim</b><small>Foto sudah dikompresi.</small>` : `<div class="photo-ico">${glyph("camera")}</div><b>Selfie check-in</b><small>Gunakan kamera depan perangkat.</small>`}<label class="btn btn-light btn-sm">${selfieDataUrl ? "Ganti foto" : "Ambil selfie"}<input id="selfie-file" type="file" accept="image/*" capture="user" hidden></label><label class="btn btn-light btn-sm">Unggah dari galeri<input id="selfie-gallery" type="file" accept="image/*" hidden></label></div>
           <div class="photo-box"><div class="photo-ico">${glyph("pin")}</div><b>Lokasi perangkat</b><small id="geo-label">${geo ? `${geo.lat.toFixed(5)}, ${geo.lng.toFixed(5)} · ±${Math.round(geo.accuracy)} m` : "Belum mengambil koordinat GPS."}</small><button class="btn btn-light btn-sm" id="get-location" ${locating || checkingIn ? "disabled" : ""}>${locating ? "Mengambil GPS…" : geo ? "Perbarui lokasi" : "Ambil lokasi GPS"}</button></div>
         </div>
         <div class="check-step ${selfieDataUrl?"done":""}" style="margin-top:14px"><div class="step-ico">${glyph("camera")}</div><div><b>Selfie check-in</b><small>Foto menjadi bukti check-in.</small></div><span class="step-status">${selfieDataUrl?"SELESAI":"WAJIB"}</span></div>
@@ -1442,8 +1719,8 @@
           const photo = gallery.groups.flatMap(group => group.photos).find(photo => photo.id === photoButton.dataset.teamPhoto);
           const result = await api("teamPhoto",{shiftId,fileId:photo.id});
           if (!preview.isConnected) return;
-          if (!/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(result.dataUrl)) throw new Error("Format bukti foto tidak valid.");
-          preview.innerHTML = `<img class="team-photo-image" alt="Bukti aktivitas SPG" src="${result.dataUrl}">
+          if (!isEvidenceDataUrl(result.dataUrl)) throw new Error("Format bukti foto tidak valid.");
+          preview.innerHTML = `<img class="team-photo-image" alt="Bukti aktivitas SPG" src="${esc(result.dataUrl)}">
             <p>${esc(photo.source === "TL" ? "Diambil oleh TL" + (photo.by ? " · " + photo.by : "") : "Diambil oleh SPG")}</p>
             ${photo.address ? `<p>${esc(photo.address)}</p>` : ""}`;
           preview.scrollIntoView({ block:"nearest" });
@@ -2145,9 +2422,14 @@
     document.body.classList.remove("modal-open");
     if (modalReturnFocus?.isConnected) modalReturnFocus.focus({preventScroll:true});
     modalReturnFocus = null;
+    if (!DESK_ENTRY) queueMicrotask(() => resetOutletIfDue());
   }
+  function isEvidenceDataUrl(value) {
+    return typeof value === "string" && /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value);
+  }
+
   function showEvidence(title, subtitle, dataUrl) {
-    if (!/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) {
+    if (!isEvidenceDataUrl(dataUrl)) {
       return toast("Format bukti foto tidak valid.", "error");
     }
     showModal(`<h2>${esc(title)}</h2><p>${esc(subtitle)}</p><img src="${esc(dataUrl)}" alt="${esc(title)}" style="width:100%;max-height:65vh;object-fit:contain;border-radius:13px;background:var(--surface-well)"><div class="modal-actions"><button class="btn btn-light" data-modal-close>Tutup</button></div>`);
@@ -2417,6 +2699,7 @@
     const action=button.dataset.action;
     if(action==="field-login") return recoverActiveOutlet(button);
     if(action==="inspect-local-outlet") return inspectOldOutlet(button);
+    if(action==="admin-outlet-reset") return showAdminOutletReset();
     if(action==="logout") return logout();
     if(action==="checkout") return checkout();
     if (action === "refresh") {
@@ -2480,18 +2763,25 @@
   function bindGlobalEvents() {
     window.addEventListener("popstate",restoreHistory);
     window.addEventListener("pageshow", () => {
+      checkRequestedOutletReset(true);
       if (expireOutletWindow()) return;
       if (usesField()) field.resume();
       showInstallBanner();
     });
     window.addEventListener("online", () => {
+      checkRequestedOutletReset(true);
       updateSyncStatus();
       if (usesField() && !expireOutletWindow()) field.resume();
       else if (session) poll();
-      else restoreOutlet();
+      else {
+        restoreOutlet();
+        const form = $("#outlet-form");
+        if (form?.kp.value) loadAvailableOutlets(form);
+      }
     });
     window.addEventListener("offline", () => { updateSyncStatus(); if (usesField()) field.updateStatus(); else toast("Koneksi terputus. Periksa jaringan.", "error"); });
     document.addEventListener("visibilitychange", () => {
+      checkRequestedOutletReset(true);
       if (document.hidden || expireOutletWindow()) return;
       if (usesField()) field.resume();
       else poll();
@@ -2509,18 +2799,28 @@
     });
   }
   function registerPwa() {
-    if("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
+    if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
+    navigator.serviceWorker.register("sw.js").catch(() => {
+      console.warn("Campina POS: service worker registration failed.");
+    });
   }
 
   bindGlobalEvents(); registerPwa();
+  if (!DESK_ENTRY && CFG.apiUrl) {
+    armOutletRollover();
+    setInterval(checkRequestedOutletReset,45000);
+  }
   view = allowedView(window.location.hash.slice(1));
   setHistory();
   if (usesField()) {
     const saved = outletWindow(session.credential);
     if (!saved) setLocalRecord(OUTLET_WINDOW_KEY,{claimId:session.credential.claimId,startedAt:Date.now()});
-    saveSession(session);
-    render();
-    field.start(session.profile);
+    if (resetOutletIfDue()) loginScreen("Sesi berakhir pukul 06.00 WIB. Menyimpan sesi lama ke arsip…");
+    else {
+      saveSession(session);
+      render();
+      field.start(session.profile);
+    }
   }
   else if (session) enterDesk();
   else {

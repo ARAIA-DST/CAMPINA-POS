@@ -1,7 +1,7 @@
 /* Network-first app shell. Operational API responses and photos bypass this cache. */
 const CACHE_PREFIX = "campina-pos-shell-";
 const SCOPE = self.registration.scope;
-const CACHE_NAME = `${CACHE_PREFIX}v36:${SCOPE}`;
+const CACHE_NAME = `${CACHE_PREFIX}v38:${SCOPE}`;
 const SHELL = new Set([
   "./", "./index.html", "./LogIn/", "./LogIn/index.html", "./404.html", "./styles.css", "./app.js", "./config.js",
   "./manifest.webmanifest", "./LogIn/manifest.webmanifest", "./product-media.js", "./field-rules.js", "./field-ui.js", "./assets/fonts/plus-jakarta-sans-latin.woff2",
@@ -84,9 +84,17 @@ async function productArtwork(request) {
   if (cached) return cached;
   const response = await fetch(request);
   if (response.ok && response.type === "basic" && response.headers.get("content-type")?.startsWith("image/webp")) {
-    try { await cache.put(request, response.clone()); } catch {}
+    await cacheAsset(cache, request, response);
   }
   return response;
+}
+
+async function cacheAsset(cache, request, response) {
+  try {
+    await cache.put(request, response.clone());
+  } catch {
+    console.warn("Campina POS: service worker could not cache a response.");
+  }
 }
 
 async function networkFirst(request) {
@@ -99,7 +107,7 @@ async function networkFirst(request) {
     clearTimeout(timeout);
     if (!response.ok) return (response.status >= 500 && cached) || response;
     if (response.type === "basic") {
-      try { await cache.put(request, response.clone()); } catch {}
+      await cacheAsset(cache, request, response);
     }
     return response;
   } catch (error) {
